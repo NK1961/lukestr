@@ -241,6 +241,8 @@
       .note-time { color: var(--muted); font-size: calc(12px * var(--text-scale)); flex: none; }
       .note-body { margin: 8px 0 4px; font-size: calc(15px * var(--text-scale)); line-height: 1.7; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
       .note-body a { color: var(--accent); word-break: break-all; }
+      /* custom emoji (NIP-30): inline image replacing :shortcode: */
+      .custom-emoji { height: 1.2em; width: auto; max-width: 3em; vertical-align: -0.2em; display: inline-block; object-fit: contain; }
       .ref-chip {
         font-family: var(--mono); font-size: 12px; background: var(--accent-soft); color: var(--accent);
         border-radius: 6px; padding: 1px 6px; cursor: pointer; white-space: nowrap;
@@ -298,6 +300,12 @@
       .feed-tabs { display: flex; background: var(--surface-2); border-radius: 10px; padding: 3px; gap: 3px; margin: 12px 0 8px; }
       .feed-tabs button { flex: 1; border: 0; background: transparent; border-radius: 8px; cursor: pointer; padding: 8px 6px; font-weight: 500; color: var(--muted); min-height: 40px; }
       .feed-tabs button[aria-selected="true"] { background: var(--surface); color: var(--ink); font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.14); }
+
+      /* reply visibility toggle (フォロー中のみ) */
+      .reply-toggle { display: inline-flex; background: var(--surface-2); border-radius: 9px; padding: 3px; gap: 3px; margin: 2px 0 6px; }
+      .reply-toggle[hidden] { display: none !important; }
+      .reply-toggle button { border: 0; background: transparent; border-radius: 7px; cursor: pointer; padding: 6px 14px; font-weight: 500; color: var(--muted); min-height: 34px; font-size: calc(13px * var(--text-scale)); }
+      .reply-toggle button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.14); }
 
       /* repost */
       .repost-banner { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: calc(13px * var(--text-scale)); font-weight: 700; margin-bottom: 8px; min-width: 0; max-width: 100%; }
@@ -436,6 +444,10 @@
           <div class="feed-tabs" role="tablist" aria-label="タイムラインの種類">
             <button type="button" id="tabFeedHome" role="tab" aria-selected="false">フォロー中</button>
             <button type="button" id="tabFeedGlobal" role="tab" aria-selected="true">ユニバース</button>
+          </div>
+          <div class="reply-toggle" id="replyToggle" role="group" aria-label="返信の表示">
+            <button type="button" id="btnRepliesOff" aria-pressed="true">投稿のみ</button>
+            <button type="button" id="btnRepliesOn" aria-pressed="false">返信も含む</button>
           </div>
           <div class="warn" id="homeNotice" hidden>
             <strong>フォロー中を表示するには Clave との接続が必要です。</strong><br />
@@ -792,6 +804,7 @@
       var LS_BLOSSOM = 'nostrclient.blossom.v1';
       var LS_FONTSIZE = 'nostrclient.fontScale.v1';
       var LS_CHANNELS = 'nostrclient.channels.v1';
+      var LS_FEED_REPLIES = 'nostrclient.feedReplies.v1';
       var DEFAULT_BLOSSOM = 'https://blossom.nostr.build';
       var FALLBACK_BLOSSOM = 'https://blossom.primal.net';
       var PAGE_SIZE = 40;
@@ -981,6 +994,10 @@
       var feedIds = new Set();
       var feedCount = 0;
       var oldestTs = null;
+      var feedHidden = [];      // 「投稿のみ」モードで非表示にした返信イベント（切替時に再表示するため保持）
+      var feedReceived = 0;     // フィルタ前に受け付けた件数（本当に空かどうかの判定用）
+      var feedShowReplies = false;
+      try { feedShowReplies = localStorage.getItem(LS_FEED_REPLIES) === '1'; } catch (e) {}
       var profiles = {};        // pubkey -> {name, display_name, picture, about, nip05, ...}
       var profileRequested = {};
       var pendingAuthors = {};
@@ -1125,6 +1142,7 @@
               var prev = profiles[ev.pubkey];
               if (!prev || ev.created_at >= (prev._ts || 0)) {
                 meta._ts = ev.created_at;
+                meta._emoji = emojiMapFromTags(ev.tags);
                 profiles[ev.pubkey] = meta;
               }
             } catch (e) { /* ignore malformed metadata */ }
@@ -1141,6 +1159,7 @@
             try {
               var meta = JSON.parse(best.content || '{}');
               meta._ts = best.created_at;
+              meta._emoji = emojiMapFromTags(best.tags);
               profiles[pk] = meta;
               updateAuthorUI(pk);
             } catch (e) { /* ignore */ }
@@ -1151,7 +1170,7 @@
       function updateAuthorUI(pk) {
         document.querySelectorAll('.js-author-scope[data-pubkey="' + pk + '"]').forEach(function (scope) {
           var nm = scope.querySelector('.note-name');
-          if (nm) nm.textContent = profileName(pk);
+          if (nm) fillProfileName(nm, pk);
           var av2 = scope.querySelector('.avatar');
           if (av2) fillAvatar(av2, pk);
           var sb = scope.querySelector('.note-sub');
@@ -1159,7 +1178,7 @@
         });
         document.querySelectorAll('.repost-banner[data-reposter="' + pk + '"]').forEach(function (b) {
           var label = b.querySelector('.repost-label');
-          if (label) label.textContent = profileName(pk) + ' さんがリポスト';
+          if (label) fillProfileName(label, pk, ' さんがリポスト');
         });
       }
       function subText(pk) {
@@ -1229,12 +1248,131 @@
         return img;
       }
 
+      /* ---------- custom emoji (NIP-30) ---------- */
+      /* An event declares custom emoji as tags ["emoji", "shortcode", "https://…"].
+         The map is built once per render from that event's own tags (no extra
+         fetches). Only http/https URLs are accepted; a :shortcode: without a
+         matching tag stays plain text. All insertion is via DOM nodes, so
+         untrusted names/content can never break out into markup. */
+      function isSafeEmojiUrl(u) {
+        return typeof u === 'string' && /^https?:\/\/[^\s<>"']+$/i.test(u);
+      }
+      function emojiMapFromTags(tags) {
+        var map = {};
+        (tags || []).forEach(function (t) {
+          if (!t || t[0] !== 'emoji') return;
+          var code = t[1], url = t[2];
+          if (typeof code !== 'string' || !/^[a-zA-Z0-9_]+$/.test(code)) return;
+          if (!isSafeEmojiUrl(url)) return;
+          if (!map[code]) map[code] = url;
+        });
+        return map;
+      }
+      /* Accepts an event ({tags}), a tags array, a ready shortcode->URL map,
+         or null/undefined (empty map). */
+      function resolveEmojiMap(src) {
+        if (!src) return {};
+        if (Array.isArray(src)) return emojiMapFromTags(src);
+        if (Array.isArray(src.tags)) return emojiMapFromTags(src.tags);
+        if (typeof src === 'object') {
+          var out = {};
+          Object.keys(src).forEach(function (k) {
+            if (/^[a-zA-Z0-9_]+$/.test(k) && isSafeEmojiUrl(src[k])) out[k] = src[k];
+          });
+          return out;
+        }
+        return {};
+      }
+      function profileEmojiMap(pk) {
+        var p = profiles[pk];
+        return (p && p._emoji) ? p._emoji : {};
+      }
+      function createCustomEmojiImg(code, url) {
+        var img = document.createElement('img');
+        img.className = 'custom-emoji';
+        img.src = url;
+        img.alt = ':' + code + ':';
+        img.title = ':' + code + ':';
+        img.loading = 'lazy';
+        img.referrerPolicy = 'no-referrer';
+        img.addEventListener('error', function () {
+          if (img.parentNode) img.parentNode.replaceChild(document.createTextNode(img.alt), img);
+        });
+        return img;
+      }
+      function appendTextWithEmoji(container, text, emojiMap) {
+        if (!text) return;
+        var map = emojiMap || {};
+        if (!Object.keys(map).length) { container.appendChild(document.createTextNode(text)); return; }
+        var re = /:([a-zA-Z0-9_]+):/g;
+        var last = 0, m;
+        while ((m = re.exec(text)) !== null) {
+          var url = map[m[1]];
+          if (!url) continue; // no matching emoji tag: leave the raw :shortcode: in the text flow
+          if (m.index > last) container.appendChild(document.createTextNode(text.slice(last, m.index)));
+          container.appendChild(createCustomEmojiImg(m[1], url));
+          last = m.index + m[0].length;
+        }
+        if (last < text.length) container.appendChild(document.createTextNode(text.slice(last)));
+      }
+      function setTextWithEmoji(el, text, emojiSource) {
+        el.textContent = '';
+        appendTextWithEmoji(el, String(text || ''), resolveEmojiMap(emojiSource));
+      }
+      /* Render a profile's (already sanitized) display name, replacing any
+         :shortcode: the kind 0 event declares via its own emoji tags.
+         Optional suffix is appended as a plain text node. */
+      function fillProfileName(el, pk, suffix) {
+        el.textContent = '';
+        appendTextWithEmoji(el, profileName(pk), profileEmojiMap(pk));
+        if (suffix) el.appendChild(document.createTextNode(suffix));
+      }
+      /* One-line snippet (reply context / notifications / DM preview) with
+         custom emoji rendered inline. Whitespace is collapsed like
+         snippetText; each emoji image counts as one character toward max. */
+      function renderSnippetWithEmoji(el, text, max, emojiSource, prefix) {
+        el.textContent = '';
+        if (prefix) el.appendChild(document.createTextNode(prefix));
+        var map = resolveEmojiMap(emojiSource);
+        var s = String(text || '').replace(/\s+/g, ' ').trim();
+        if (!Object.keys(map).length) { el.appendChild(document.createTextNode(snippetText(s, max))); return; }
+        var units = [];
+        function pushChars(str) { Array.from(str).forEach(function (c) { units.push({ t: 'ch', v: c }); }); }
+        var re = /:([a-zA-Z0-9_]+):/g;
+        var last = 0, m;
+        while ((m = re.exec(s)) !== null) {
+          var url = map[m[1]];
+          if (!url) continue;
+          pushChars(s.slice(last, m.index));
+          units.push({ t: 'img', code: m[1], url: url });
+          last = m.index + m[0].length;
+        }
+        pushChars(s.slice(last));
+        var truncated = units.length > max;
+        var use = truncated ? units.slice(0, max) : units;
+        var buf = '';
+        function flush() { if (buf) { el.appendChild(document.createTextNode(buf)); buf = ''; } }
+        use.forEach(function (u) {
+          if (u.t === 'ch') buf += u.v;
+          else { flush(); el.appendChild(createCustomEmojiImg(u.code, u.url)); }
+        });
+        flush();
+        if (truncated) el.appendChild(document.createTextNode('…'));
+      }
+
       /* ---------- content rendering ---------- */
-      function renderContent(container, text) {
+      /* emojiSource: the event the text came from (or its emoji map / tags).
+         Plain-text segments between links/references go through the emoji
+         replacement; URLs found in the content are processed exactly as
+         before, and emoji-tag URLs never appear in the content stream, so
+         they are never double-processed as links or note images. */
+      function renderContent(container, text, emojiSource) {
+        text = String(text == null ? '' : text);
+        var emojiMap = resolveEmojiMap(emojiSource);
         var re = /(https?:\/\/[^\s<>"']+|nostr:(?:npub1|note1|nevent1|nprofile1)[a-z0-9]+|(?:npub1|note1)[a-z0-9]{20,})/g;
         var last = 0, m;
         var imageUrls = [];
-        function appendText(t) { if (t) container.appendChild(document.createTextNode(t)); }
+        function appendText(t) { if (t) appendTextWithEmoji(container, t, emojiMap); }
         while ((m = re.exec(text)) !== null) {
           appendText(text.slice(last, m.index));
           var token = m[0];
@@ -1302,6 +1440,23 @@
         return ets.length ? ets[0][1] : null;
       }
       function isReplyNote(ev) { return !!ev && ev.kind === 1 && getETags(ev).length > 0; }
+      /* フォロー中フィードの「返信」判定（表示フィルタ用）。
+         kind 1: 返信コンテキスト表示と同じ判定（eタグがあれば返信）。
+         kind 42: チャンネルID以外を指す "reply" マーカー付き eタグがあれば返信。
+         kind 6（リポスト）はそれ自体が独立した投稿なので返信扱いしない。 */
+      function isFeedReply(ev) {
+        if (!ev) return false;
+        if (ev.kind === 1) return isReplyNote(ev);
+        if (ev.kind === 42) {
+          var chId = getChannelIdForEvent(ev);
+          var ets = getETags(ev);
+          for (var i = 0; i < ets.length; i++) {
+            if (ets[i][3] === 'reply' && ets[i][1] && ets[i][1].toLowerCase() !== chId) return true;
+          }
+          return false;
+        }
+        return false;
+      }
       function firstPTag(ev) {
         var tags = ev.tags || [];
         for (var i = 0; i < tags.length; i++) { if (tags[i][0] === 'p' && tags[i][1]) return tags[i][1]; }
@@ -1324,14 +1479,14 @@
         snip.className = 'rc-snippet';
         box.appendChild(snip);
         var pPk = firstPTag(ev);
-        if (pPk) { queueProfile(pPk); label.textContent = profileName(pPk) + ' さんへの返信'; }
+        if (pPk) { queueProfile(pPk); fillProfileName(label, pPk, ' さんへの返信'); }
         box.title = 'スレッドを表示';
         box.addEventListener('click', function () { openThread(ev); });
         if (parentId) {
           fetchEventById(parentId).then(function (parent) {
             if (!parent) return;
-            label.textContent = profileName(parent.pubkey) + ' さんへの返信';
-            snip.textContent = snippetText(parent.content, 80);
+            fillProfileName(label, parent.pubkey, ' さんへの返信');
+            renderSnippetWithEmoji(snip, parent.content, 80, parent);
             queueProfile(parent.pubkey);
           }).catch(function () {});
         }
@@ -1389,7 +1544,7 @@
         meta.className = 'note-meta';
         var name = document.createElement('div');
         name.className = 'note-name';
-        name.textContent = profileName(original.pubkey);
+        fillProfileName(name, original.pubkey);
         name.title = 'プロフィールを表示';
         name.addEventListener('click', function () { openProfile(original.pubkey); });
         var sub = document.createElement('div');
@@ -1404,7 +1559,7 @@
         body.className = 'note-body';
         var txt = original.content || '';
         if (txt.length > 320) txt = txt.slice(0, 320) + '…';
-        renderContent(body, txt);
+        renderContent(body, txt, original);
         box.appendChild(head); box.appendChild(body);
         queueProfile(original.pubkey);
         return box;
@@ -1457,7 +1612,7 @@
         meta.className = 'note-meta';
         var name = document.createElement('div');
         name.className = 'note-name';
-        name.textContent = profileName(ev.pubkey);
+        fillProfileName(name, ev.pubkey);
         name.title = 'プロフィールを表示';
         name.addEventListener('click', function () { openProfile(ev.pubkey); });
         var sub = document.createElement('div');
@@ -1735,7 +1890,7 @@
         box.className = 'panel-box';
         var title = document.createElement('div');
         title.className = 'panel-title';
-        title.textContent = ev.kind === 42 ? (profileName(ev.pubkey) + ' さんへの返信（# ' + channelDisplayName(getChannelIdForEvent(ev) || '') + '）') : (profileName(ev.pubkey) + ' さんへの返信');
+        fillProfileName(title, ev.pubkey, ev.kind === 42 ? (' さんへの返信（# ' + channelDisplayName(getChannelIdForEvent(ev) || '') + '）') : ' さんへの返信');
         var ta = document.createElement('textarea');
         ta.rows = 3;
         ta.placeholder = ev.kind === 42 ? 'チャンネルに返信を書く…' : '返信を書く…';
@@ -1839,7 +1994,7 @@
         box.className = 'panel-box';
         var title = document.createElement('div');
         title.className = 'panel-title';
-        title.textContent = profileName(ev.pubkey) + ' さんに Zap';
+        fillProfileName(title, ev.pubkey, ' さんに Zap');
         box.appendChild(title);
 
         var amounts = document.createElement('div');
@@ -2730,7 +2885,7 @@
         var body = document.createElement('div');
         body.className = isChannel ? 'note-body' : 'note-body clickable';
         if (!isChannel) body.title = 'タップでスレッドを表示';
-        renderContent(body, ev.content || '');
+        renderContent(body, ev.content || '', ev);
         if (!isChannel) body.addEventListener('click', function (e) {
           if (threadNavDisabled) return;
           var t = e.target;
@@ -2774,7 +2929,7 @@
         icon.textContent = '↻';
         var label = document.createElement('span');
         label.className = 'repost-label';
-        label.textContent = profileName(ev.pubkey) + ' さんがリポスト';
+        fillProfileName(label, ev.pubkey, ' さんがリポスト');
         var time = document.createElement('span');
         time.className = 'note-time';
         time.style.marginLeft = 'auto';
@@ -2825,18 +2980,7 @@
         card.appendChild(buildInnerNote(ev));
         return card;
       }
-      function addEventToFeed(ev) {
-        if (!ev || (ev.kind !== 1 && ev.kind !== 6 && ev.kind !== 42) || feedIds.has(ev.id)) return;
-        if (feedMode === 'global' && ev.kind !== 1) return;
-        if (ev.kind === 42) {
-          if (feedMode !== 'home') return;
-          var chForEv = getChannelIdForEvent(ev);
-          if (!chForEv || channelIds().indexOf(chForEv) === -1) return;
-        }
-        feedIds.add(ev.id);
-        if (ev.id) eventCache[ev.id] = ev;
-        feedCount++;
-        if (oldestTs === null || ev.created_at < oldestTs) oldestTs = ev.created_at;
+      function insertFeedCard(ev) {
         var feed = $('feed');
         var empty = feed.querySelector('.empty-note');
         if (empty) empty.remove();
@@ -2863,6 +3007,31 @@
           var orig = parseRepostOriginal(ev);
           if (orig) queueProfile(orig.pubkey);
         }
+      }
+      function addEventToFeed(ev) {
+        if (!ev || (ev.kind !== 1 && ev.kind !== 6 && ev.kind !== 42) || feedIds.has(ev.id)) return;
+        if (feedMode === 'global' && ev.kind !== 1) return;
+        if (ev.kind === 42) {
+          if (feedMode !== 'home') return;
+          var chForEv = getChannelIdForEvent(ev);
+          if (!chForEv || channelIds().indexOf(chForEv) === -1) return;
+        }
+        feedIds.add(ev.id);
+        if (ev.id) eventCache[ev.id] = ev;
+        feedReceived++;
+        if (oldestTs === null || ev.created_at < oldestTs) oldestTs = ev.created_at;
+        // フォロー中のみ: 「投稿のみ」モードでは返信を表示せず保持だけする
+        // （トグル切替時に再取得なしで表示できるように）
+        if (feedMode === 'home' && !feedShowReplies && isFeedReply(ev)) {
+          feedHidden.push(ev);
+          if (feedHidden.length > 300) {
+            feedHidden.sort(function (a, b) { return b.created_at - a.created_at; });
+            feedHidden.splice(300).forEach(function (h) { feedIds.delete(h.id); });
+          }
+          return;
+        }
+        feedCount++;
+        insertFeedCard(ev);
       }
 
       /* ---------- follow list (kind 3) ---------- */
@@ -2916,6 +3085,50 @@
         if (globalBtn) globalBtn.setAttribute('aria-selected', feedMode === 'global' ? 'true' : 'false');
         if (feedMode === 'home') $('feedTitle').textContent = 'フォロー中';
         else if (feedMode === 'global') $('feedTitle').textContent = 'ユニバース';
+        updateReplyToggleUI();
+      }
+      /* ---------- 返信表示トグル（フォロー中のみ） ---------- */
+      function updateReplyToggleUI() {
+        var wrap = $('replyToggle');
+        if (!wrap) return;
+        wrap.hidden = feedMode !== 'home';
+        var off = $('btnRepliesOff'), on = $('btnRepliesOn');
+        if (off) off.setAttribute('aria-pressed', feedShowReplies ? 'false' : 'true');
+        if (on) on.setAttribute('aria-pressed', feedShowReplies ? 'true' : 'false');
+      }
+      function setFeedShowReplies(v) {
+        v = !!v;
+        if (feedShowReplies !== v) {
+          feedShowReplies = v;
+          try { localStorage.setItem(LS_FEED_REPLIES, v ? '1' : '0'); } catch (e) {}
+          if (feedMode === 'home') applyReplyFilter();
+        }
+        updateReplyToggleUI();
+      }
+      // 読み込み済みのフィードへ表示フィルタを即時適用する（再取得しない）
+      function applyReplyFilter() {
+        var feed = $('feed');
+        if (!feed) return;
+        if (feedShowReplies) {
+          var hidden = feedHidden;
+          feedHidden = [];
+          hidden.forEach(function (ev) { feedCount++; insertFeedCard(ev); });
+        } else {
+          var cards = Array.prototype.slice.call(feed.children);
+          cards.forEach(function (card) {
+            var ev = eventCache[card.dataset.id];
+            if (ev && isFeedReply(ev)) {
+              feed.removeChild(card);
+              feedHidden.push(ev);
+              feedCount--;
+            }
+          });
+        }
+        if (feedCount > 0) {
+          setMsg($('feedStatus'), feedCount + ' 件を表示中');
+        } else if (feedReceived > 0) {
+          setMsg($('feedStatus'), 'この範囲の投稿はすべて返信でした。「返信も含む」に切り替えると表示されます。');
+        }
       }
       function subscribeFeed(untilTs) {
         if (!pool) return;
@@ -2950,7 +3163,14 @@
           finished = true;
           if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
           $('btnMore').disabled = false;
-          if (feedCount === 0) {
+          if (feedCount === 0 && feedMode === 'home' && !feedShowReplies && feedReceived > 0) {
+            // 取得できた投稿がすべて返信だった場合は「空」ではない。
+            // 空表示は出さず、「もっと読み込む」で続きを探せる状態にする。
+            var feedR = $('feed');
+            var en = feedR.querySelector('.empty-note');
+            if (en) en.remove();
+            setMsg($('feedStatus'), 'この範囲の投稿はすべて返信でした。「返信も含む」に切り替えると表示されます。「もっと読み込む」でもっと古い投稿も探せます。');
+          } else if (feedCount === 0) {
             var emptyMsg;
             if (feedMode === 'home') {
               emptyMsg = 'フォロー中の投稿が見つかりませんでした。フォローしている人の最近の投稿がないか、リレーの応答がない可能性があります。';
@@ -3013,6 +3233,8 @@
         feedIds = new Set();
         feedCount = 0;
         oldestTs = null;
+        feedHidden = [];
+        feedReceived = 0;
         $('feed').textContent = '';
         $('btnMore').disabled = true;
         updateFeedTabs();
@@ -3307,11 +3529,16 @@
         disp.className = 'profile-display note-name';
         disp.style.whiteSpace = 'normal';
         disp.style.cursor = 'default';
-        disp.textContent = profileName(pk);
+        fillProfileName(disp, pk);
         var nm = document.createElement('div');
         nm.className = 'profile-name';
         var handle = meta ? sanitizeName(meta.name) : '';
-        nm.textContent = handle ? '@' + handle : subText(pk);
+        if (handle) {
+          nm.appendChild(document.createTextNode('@'));
+          appendTextWithEmoji(nm, handle, resolveEmojiMap(meta ? meta._emoji : null));
+        } else {
+          nm.textContent = subText(pk);
+        }
         nameBox.appendChild(disp); nameBox.appendChild(nm);
         head.appendChild(av); head.appendChild(nameBox);
         body.appendChild(head);
@@ -3319,7 +3546,7 @@
         if (meta && meta.about) {
           var about = document.createElement('div');
           about.className = 'profile-about';
-          renderContent(about, meta.about);
+          renderContent(about, meta.about, meta._emoji);
           body.appendChild(about);
         } else if (!meta) {
           var note = document.createElement('p');
@@ -3405,7 +3632,7 @@
         // Profile zap (user tip, no 'e' tag)
         if (meta && (meta.lud16 || meta.lud06)) {
           var pzBtn = document.createElement('button');
-          pzBtn.type='button'; pzBtn.className='btn profile-zap-btn'; pzBtn.textContent='⚡ ' + profileName(pk) + ' さんに Zap';
+          pzBtn.type='button'; pzBtn.className='btn profile-zap-btn'; pzBtn.appendChild(document.createTextNode('⚡ ')); appendTextWithEmoji(pzBtn, profileName(pk), profileEmojiMap(pk)); pzBtn.appendChild(document.createTextNode(' さんに Zap'));
           pzBtn.title='Zap'; pzBtn.setAttribute('aria-label','Zap');
           (function(panelEl, pubk){ pzBtn.addEventListener('click', function(){ toggleZapPanel(panelEl, {pubkey: pubk, id: null}); }); })(profileZapPanel, pk);
           body.appendChild(pzBtn);
@@ -3717,7 +3944,7 @@
               }).catch(function () { /* self-copy is best-effort */ });
             });
           }).then(function () {
-            addDmMessage(recipientPk, { id: rumor.id || ('local-' + Date.now()), fromMe: true, text: text, ts: rumor.created_at });
+            addDmMessage(recipientPk, { id: rumor.id || ('local-' + Date.now()), fromMe: true, text: text, ts: rumor.created_at, tags: rumor.tags || [] });
             return rumor;
           });
         });
@@ -3740,7 +3967,7 @@
             var cp = fromMe ? (firstPTag(rumor) || seal.pubkey) : rumor.pubkey;
             if (!fromMe && seal.pubkey !== rumor.pubkey) throw new Error('sender mismatch');
             if (!cp) throw new Error('no counterparty');
-            return { cp: cp, msg: { id: rumor.id || wrap.id, fromMe: fromMe, text: rumor.content || '', ts: rumor.created_at || wrap.created_at } };
+            return { cp: cp, msg: { id: rumor.id || wrap.id, fromMe: fromMe, text: rumor.content || '', ts: rumor.created_at || wrap.created_at, tags: Array.isArray(rumor.tags) ? rumor.tags : [] } };
           });
         });
       }
@@ -3779,7 +4006,7 @@
                   if (!cp) return;
                   c2 = c2.then(function () {
                     return signerNip04Decrypt(cp, ev.content).then(function (plain) {
-                      addDmMessage(cp, { id: ev.id, fromMe: fromMe, text: plain, ts: ev.created_at });
+                      addDmMessage(cp, { id: ev.id, fromMe: fromMe, text: plain, ts: ev.created_at, tags: ev.tags || [] });
                     }).catch(function () { dmFailedWraps++; });
                   });
                 });
@@ -3830,14 +4057,14 @@
           top.className = 'dm-top';
           var nm = document.createElement('span');
           nm.className = 'dm-name note-name';
-          nm.textContent = profileName(pk);
+          fillProfileName(nm, pk);
           var tm = document.createElement('span');
           tm.className = 'dm-time';
           tm.textContent = last ? formatTime(last.ts) : '';
           top.appendChild(nm); top.appendChild(tm);
           var pv = document.createElement('div');
           pv.className = 'dm-preview';
-          pv.textContent = last ? ((last.fromMe ? '自分：' : '') + snippetText(last.text, 60)) : '';
+          if (last) renderSnippetWithEmoji(pv, last.text, 60, last.tags, last.fromMe ? '自分：' : '');
           main.appendChild(top); main.appendChild(pv);
           row.appendChild(av); row.appendChild(main);
           row.addEventListener('click', function () { openConversation(pk); });
@@ -3883,7 +4110,7 @@
         var lv = $('dmListView'); if (lv) lv.hidden = false;
       }
       function renderConversation(pk) {
-        $('dmConvTitle').textContent = profileName(pk) + ' さんとの会話';
+        fillProfileName($('dmConvTitle'), pk, ' さんとの会話');
         var box = $('dmMessages');
         box.textContent = '';
         var msgs = (dmConvs[pk] || []).slice().sort(function (a, b) { return a.ts - b.ts; });
@@ -3900,7 +4127,7 @@
           t.textContent = formatTime(m.ts);
           var b = document.createElement('div');
           b.className = 'chat-msg ' + (m.fromMe ? 'mine' : 'theirs');
-          b.textContent = m.text;
+          appendTextWithEmoji(b, String(m.text || ''), resolveEmojiMap(m.tags));
           box.appendChild(b); box.appendChild(t);
         });
       }
@@ -3978,11 +4205,12 @@
           (res[3] || []).forEach(function (ev) {
             var ets3 = getETags(ev);
             var zapper = ev.pubkey;
+            var zapComment = '', zapCommentTags = [];
             (ev.tags || []).forEach(function (t) {
-              if (t[0] === 'description' && t[1]) { try { var rq = JSON.parse(t[1]); if (rq && rq.pubkey) zapper = rq.pubkey; } catch (e) { /* ignore */ } }
+              if (t[0] === 'description' && t[1]) { try { var rq = JSON.parse(t[1]); if (rq && rq.pubkey) zapper = rq.pubkey; if (rq && typeof rq.content === 'string') zapComment = rq.content; if (rq && Array.isArray(rq.tags)) zapCommentTags = rq.tags; } catch (e) { /* ignore */ } }
               if (t[0] === 'P' && t[1]) zapper = t[1];
             });
-            items.push({ type: 'zap', ev: ev, ts: ev.created_at, targetId: ets3.length ? ets3[ets3.length - 1][1] : null, actor: zapper, msat: zapReceiptMsat(ev) });
+            items.push({ type: 'zap', ev: ev, ts: ev.created_at, targetId: ets3.length ? ets3[ets3.length - 1][1] : null, actor: zapper, msat: zapReceiptMsat(ev), zapComment: zapComment, zapCommentTags: zapCommentTags });
           });
           // Refine reply vs mention: a kind1 is a reply only if its parent is one of my notes.
           // We approximate: if the e-tag target author check happens at render time via fetch; here keep structural label,
@@ -4005,6 +4233,17 @@
         if (it.type === 'repost') return '↻ リポスト';
         if (it.type === 'zap') return '⚡ Zap ' + fmtSats(it.msat) + ' sats';
         return '通知';
+      }
+      /* Reaction labels can be a custom emoji (:shortcode: declared on the
+         kind 7 event itself) — render it as an image, not raw text. */
+      function fillNotifLabel(el, it) {
+        el.textContent = '';
+        if (it.type === 'reaction') {
+          appendTextWithEmoji(el, String(it.content || '🐾'), resolveEmojiMap(it.ev));
+          el.appendChild(document.createTextNode(' リアクション'));
+          return;
+        }
+        el.textContent = notifLabel(it);
       }
       function loadNotifications(markSeen) {
         var locked = !signer || !myPk();
@@ -4050,33 +4289,33 @@
           top.className = 'dm-top';
           var nm = document.createElement('span');
           nm.className = 'dm-name note-name';
-          nm.textContent = it.actor ? profileName(it.actor) : 'Zap';
+          if (it.actor) fillProfileName(nm, it.actor); else nm.textContent = 'Zap';
           var tm = document.createElement('span');
           tm.className = 'dm-time';
           tm.textContent = formatTime(it.ts);
           top.appendChild(nm); top.appendChild(tm);
           var lb = document.createElement('div');
           lb.className = 'notif-label';
-          lb.textContent = notifLabel(it);
+          fillNotifLabel(lb, it);
           var sn = document.createElement('div');
           sn.className = 'notif-snippet';
           if (it.type === 'reply' || it.type === 'mention') {
-            sn.textContent = snippetText(it.ev.content, 90);
+            renderSnippetWithEmoji(sn, it.ev.content, 90, it.ev);
+          } else if (it.type === 'zap' && it.zapComment) {
+            renderSnippetWithEmoji(sn, it.zapComment, 90, it.zapCommentTags);
           }
           main.appendChild(top); main.appendChild(lb); main.appendChild(sn);
           row.appendChild(av); row.appendChild(main);
           box.appendChild(row);
           if (it.actor) queueProfile(it.actor);
           if (it.targetId) {
-            (function (snEl, tid) {
+            (function (snEl, tid, item) {
               fetchEventById(tid).then(function (target) {
-                if (target && target.pubkey === myPk()) {
-                  snEl.textContent = '対象：' + snippetText(target.content, 80);
-                } else if (target) {
-                  snEl.textContent = '対象：' + snippetText(target.content, 80);
-                }
+                if (!target) return;
+                if (item.type === 'zap' && item.zapComment) return; // keep the zap comment visible
+                renderSnippetWithEmoji(snEl, target.content, 80, target, '対象：');
               }).catch(function () {});
-            })(sn, it.targetId);
+            })(sn, it.targetId, it);
           }
           row.addEventListener('click', function () {
             if (it.type === 'reply' || it.type === 'mention') openThread(it.ev);
@@ -4497,6 +4736,8 @@
           $('homeNotice').hidden = !!signer;
           startFeed();
         });
+        $('btnRepliesOff').addEventListener('click', function () { setFeedShowReplies(false); });
+        $('btnRepliesOn').addEventListener('click', function () { setFeedShowReplies(true); });
         $('tabFeedGlobal').addEventListener('click', function () {
           showView('search');
         });
