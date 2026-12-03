@@ -286,6 +286,26 @@
       .note-images { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
       .note-img { max-width: 100%; max-height: 320px; width: auto; height: auto; object-fit: contain; border-radius: 12px; display: block; cursor: pointer; background: var(--surface-2); }
       .quoted-card .note-img { max-height: 180px; }
+      /* content warning (NIP-36): header badge + gated image placeholder */
+      .cw-badge {
+        flex: none; font-size: calc(11px * var(--text-scale)); font-weight: 700; line-height: 1;
+        color: var(--warn-ink); background: var(--warn-bg); border: 1px solid var(--warn-line);
+        border-radius: 999px; padding: 3px 8px; white-space: nowrap;
+      }
+      .cw-gate {
+        margin-top: 8px; border: 1px solid var(--warn-line); background: var(--warn-bg);
+        border-radius: 12px; padding: 16px 12px; text-align: center; color: var(--warn-ink);
+      }
+      .cw-gate-title { font-weight: 700; font-size: calc(14px * var(--text-scale)); }
+      .cw-gate-reason { font-size: calc(13px * var(--text-scale)); margin-top: 4px; overflow-wrap: anywhere; }
+      .cw-reveal-btn { margin-top: 10px; background: var(--surface); }
+      /* checkbox toggle rows (settings link display / compose content-warning) */
+      .toggle-label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; min-height: 2.5rem; }
+      .toggle-label input[type="checkbox"] { width: 20px; height: 20px; flex: none; accent-color: var(--accent); cursor: pointer; }
+      .setting-toggle { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+      .setting-toggle p { margin: 4px 0 0; }
+      .cw-compose { margin-top: 10px; }
+      .cw-compose input[type="text"] { width: 100%; margin-top: 6px; }
       .thumb-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
       .thumb-item { position: relative; width: 76px; }
       .thumb-item img { width: 76px; height: 76px; object-fit: cover; border-radius: 10px; display: block; border: 1px solid var(--line); }
@@ -449,6 +469,13 @@
         </div>
         <div class="thumb-row" id="composeThumbs"></div>
         <p class="msg" id="uploadMsg" role="status"></p>
+        <div class="cw-compose" id="composeCwRow" hidden>
+          <label class="toggle-label" for="composeCwToggle">
+            <input type="checkbox" id="composeCwToggle" />
+            <span>閲覧注意を付ける</span>
+          </label>
+          <input type="text" id="composeCwReason" placeholder="理由（任意）" autocomplete="off" hidden />
+        </div>
         <div class="compose-foot">
           <span class="count"><span id="charCount">0</span> 文字</span>
           <button class="btn" id="btnPost" type="button" disabled>投稿する</button>
@@ -653,6 +680,13 @@
             <button class="btn plain" id="btnResetFontSize" type="button">標準に戻す</button>
           </div>
           <p class="msg" id="fontSizeMsg" role="status"></p>
+          <div class="setting-toggle">
+            <label class="toggle-label" for="toggleShowLinks">
+              <input type="checkbox" id="toggleShowLinks" checked />
+              <span>投稿内のリンク先を表示</span>
+            </label>
+            <p class="small muted">オフにすると、投稿内のリンクはドメイン名だけの表示になります（タップするとリンク先を開きます）。画像の表示には影響しません。</p>
+          </div>
         </section>
 
         <!-- 署名機 -->
@@ -829,6 +863,7 @@
       var LS_FONTSIZE = 'nostrclient.fontScale.v1';
       var LS_CHANNELS = 'nostrclient.channels.v1';
       var LS_FEED_REPLIES = 'nostrclient.feedReplies.v1';
+      var LS_SHOW_LINKS = 'nostrclient.showLinkTargets.v1';
       var DEFAULT_BLOSSOM = 'https://blossom.nostr.build';
       var FALLBACK_BLOSSOM = 'https://blossom.primal.net';
       var PAGE_SIZE = 40;
@@ -1034,6 +1069,9 @@
       var feedReceived = 0;     // フィルタ前に受け付けた件数（本当に空かどうかの判定用）
       var feedShowReplies = false;
       try { feedShowReplies = localStorage.getItem(LS_FEED_REPLIES) === '1'; } catch (e) {}
+      var showLinkTargets = true; // 設定「投稿内のリンク先を表示」（既定オン＝従来表示）
+      try { showLinkTargets = localStorage.getItem(LS_SHOW_LINKS) !== '0'; } catch (e) {}
+      var cwRevealed = {}; // NIP-36: 表示済みにしたイベントid（メモリ内のみ・保存しない）
       var profiles = {};        // pubkey -> {name, display_name, picture, about, nip05, ...}
       var profileRequested = {};
       var pendingAuthors = {};
@@ -1396,6 +1434,119 @@
         if (truncated) el.appendChild(document.createTextNode('…'));
       }
 
+      /* ---------- link target display setting ---------- */
+      /* When OFF, note links show only the domain; the anchor still points
+         at the real URL. Labels are swapped in place (no re-fetch, no
+         re-render), and newly rendered notes read the same flag. Anchors
+         outside note content (profile about etc.) are not relabeled. */
+      function linkDomainLabel(url) {
+        try {
+          var h = new URL(url).hostname;
+          return h ? h.replace(/^www\./, '') : url;
+        } catch (e) { return url; }
+      }
+      function applyLinkLabels() {
+        document.querySelectorAll('a.note-link').forEach(function (a) {
+          if (!a.closest('.note, .thread-main-wrap')) return;
+          var href = a.getAttribute('href') || '';
+          if (href) a.textContent = showLinkTargets ? href : linkDomainLabel(href);
+        });
+      }
+      function setShowLinkTargets(v) {
+        showLinkTargets = !!v;
+        try { localStorage.setItem(LS_SHOW_LINKS, showLinkTargets ? '1' : '0'); } catch (e) { /* ignore */ }
+        var cb = $('toggleShowLinks');
+        if (cb) cb.checked = showLinkTargets;
+        applyLinkLabels();
+      }
+
+      /* ---------- content warning (NIP-36) ---------- */
+      /* An event may carry ["content-warning", reason?]. Its images start
+         gated behind a placeholder panel; tapping 表示する reveals them
+         for that event only, kept in memory (cwRevealed) and never
+         persisted. Text stays readable; a badge marks the note header. */
+      function getContentWarning(ev) {
+        if (!ev || !Array.isArray(ev.tags)) return null;
+        for (var i = 0; i < ev.tags.length; i++) {
+          var t = ev.tags[i];
+          if (t && t[0] === 'content-warning') {
+            return { reason: typeof t[1] === 'string' ? t[1] : '' };
+          }
+        }
+        return null;
+      }
+      function buildImagesWrap(urls, small) {
+        var wrap = document.createElement('div');
+        wrap.className = 'note-images';
+        urls.forEach(function (u) { wrap.appendChild(createNoteImage(u, small)); });
+        return wrap;
+      }
+      function buildCwGate(ev, cw, urls, small) {
+        var gate = document.createElement('div');
+        gate.className = 'cw-gate';
+        gate.dataset.cwId = ev.id;
+        gate._cwUrls = urls.slice();
+        gate._cwSmall = !!small;
+        var title = document.createElement('div');
+        title.className = 'cw-gate-title';
+        title.textContent = '閲覧注意';
+        gate.appendChild(title);
+        if (cw.reason) {
+          var reason = document.createElement('div');
+          reason.className = 'cw-gate-reason';
+          reason.textContent = cw.reason;
+          gate.appendChild(reason);
+        }
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn plain small-btn cw-reveal-btn';
+        btn.textContent = '表示する';
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          revealCwImages(ev.id);
+        });
+        gate.appendChild(btn);
+        // Taps on the gate itself must not fall through to the note body's
+        // thread-navigation handler.
+        gate.addEventListener('click', function (e) { e.stopPropagation(); });
+        return gate;
+      }
+      function cwBadge(ev) {
+        var cw = getContentWarning(ev);
+        if (!cw) return null;
+        var badge = document.createElement('span');
+        badge.className = 'cw-badge';
+        badge.textContent = '閲覧注意';
+        if (cw.reason) badge.title = cw.reason;
+        return badge;
+      }
+      function revealCwImages(id) {
+        if (!id) return;
+        cwRevealed[id] = true;
+        document.querySelectorAll('.cw-gate[data-cw-id="' + id + '"]').forEach(function (gate) {
+          if (!gate.parentNode) return;
+          gate.parentNode.replaceChild(buildImagesWrap(gate._cwUrls || [], !!gate._cwSmall), gate);
+        });
+      }
+      /* Image URLs declared only via NIP-92 imeta tags (not in the text). */
+      function imetaImageUrls(ev, already) {
+        var out = [];
+        if (!ev || !Array.isArray(ev.tags)) return out;
+        ev.tags.forEach(function (t) {
+          if (!t || t[0] !== 'imeta') return;
+          var u = null, mime = '';
+          for (var i = 1; i < t.length; i++) {
+            var part = t[i];
+            if (typeof part !== 'string') continue;
+            if (part.indexOf('url ') === 0) u = part.slice(4);
+            else if (part.indexOf('m ') === 0) mime = part.slice(2);
+          }
+          if (u && already.indexOf(u) === -1 && out.indexOf(u) === -1 &&
+              (isImageUrl(u) || mime.indexOf('image/') === 0)) out.push(u);
+        });
+        return out;
+      }
+
       /* ---------- content rendering ---------- */
       /* emojiSource: the event the text came from (or its emoji map / tags).
          Plain-text segments between links/references go through the emoji
@@ -1405,6 +1556,11 @@
       function renderContent(container, text, emojiSource) {
         text = String(text == null ? '' : text);
         var emojiMap = resolveEmojiMap(emojiSource);
+        // The source event (when emojiSource is one) drives NIP-36 gating
+        // and NIP-92 imeta images. Profile "about" text is not note content:
+        // its links always show the full URL and are never relabeled.
+        var srcEv = (emojiSource && Array.isArray(emojiSource.tags)) ? emojiSource : null;
+        var isProfileAbout = !!(container.classList && container.classList.contains('profile-about'));
         var re = /(https?:\/\/[^\s<>"']+|nostr:(?:npub1|note1|nevent1|nprofile1)[a-z0-9]+|(?:npub1|note1)[a-z0-9]{20,})/g;
         var last = 0, m;
         var imageUrls = [];
@@ -1420,7 +1576,13 @@
             } else {
               var a = document.createElement('a');
               a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-              a.textContent = url;
+              if (!isProfileAbout) {
+                a.className = 'note-link';
+                a.title = url;
+                a.textContent = showLinkTargets ? url : linkDomainLabel(url);
+              } else {
+                a.textContent = url;
+              }
               container.appendChild(a);
             }
             appendText(tail);
@@ -1440,12 +1602,17 @@
           last = m.index + token.length;
         }
         appendText(text.slice(last));
+        if (srcEv) {
+          imetaImageUrls(srcEv, imageUrls).forEach(function (u) { imageUrls.push(u); });
+        }
         if (imageUrls.length) {
-          var wrap = document.createElement('div');
-          wrap.className = 'note-images';
           var isQuoted = container.closest && container.closest('.quoted-card');
-          imageUrls.forEach(function(u){ wrap.appendChild(createNoteImage(u, !!isQuoted)); });
-          container.appendChild(wrap);
+          var cw = srcEv ? getContentWarning(srcEv) : null;
+          if (cw && srcEv.id && !cwRevealed[srcEv.id]) {
+            container.appendChild(buildCwGate(srcEv, cw, imageUrls, !!isQuoted));
+          } else {
+            container.appendChild(buildImagesWrap(imageUrls, !!isQuoted));
+          }
         }
       }
       function formatTime(ts) {
@@ -1590,7 +1757,10 @@
         var time = document.createElement('div');
         time.className = 'note-time';
         time.textContent = formatTime(original.created_at);
-        head.appendChild(av); head.appendChild(meta); head.appendChild(time);
+        head.appendChild(av); head.appendChild(meta);
+        var qBadge = cwBadge(original);
+        if (qBadge) head.appendChild(qBadge);
+        head.appendChild(time);
         var body = document.createElement('div');
         body.className = 'note-body';
         var txt = original.content || '';
@@ -1658,7 +1828,10 @@
         var time = document.createElement('div');
         time.className = 'note-time';
         time.textContent = formatTime(ev.created_at);
-        head.appendChild(av); head.appendChild(meta); head.appendChild(time);
+        head.appendChild(av); head.appendChild(meta);
+        var badge = cwBadge(ev);
+        if (badge) head.appendChild(badge);
+        head.appendChild(time);
         return head;
       }
 
@@ -1945,6 +2118,26 @@
         attachRow.appendChild(attachBtn); attachRow.appendChild(fileInput);
         var thumbs = document.createElement('div'); thumbs.className='thumb-row';
         var upMsg = document.createElement('p'); upMsg.className='msg';
+        // Content-warning switch (NIP-36): shown once an image is attached;
+        // when ON at send time a ["content-warning", reason] tag is added.
+        var cwRow = document.createElement('div');
+        cwRow.className = 'cw-compose';
+        cwRow.hidden = true;
+        var cwLabel = document.createElement('label');
+        cwLabel.className = 'toggle-label';
+        var cwToggle = document.createElement('input');
+        cwToggle.type = 'checkbox';
+        var cwLabelText = document.createElement('span');
+        cwLabelText.textContent = '閲覧注意を付ける';
+        cwLabel.appendChild(cwToggle); cwLabel.appendChild(cwLabelText);
+        var cwReason = document.createElement('input');
+        cwReason.type = 'text';
+        cwReason.placeholder = '理由（任意）';
+        cwReason.autocomplete = 'off';
+        cwReason.hidden = true;
+        cwToggle.addEventListener('change', function () { cwReason.hidden = !cwToggle.checked; });
+        cwRow.appendChild(cwLabel); cwRow.appendChild(cwReason);
+        function updateReplyCwVisibility() { cwRow.hidden = replyImages.length === 0; }
         var btnRow = document.createElement('div');
         btnRow.className = 'btn-row';
         var sendBtn = document.createElement('button');
@@ -1967,6 +2160,10 @@
           sendBtn.disabled = true; cancelBtn.disabled = true;
           spinnerMsg(msg, 'Claveでの署名を待っています… iPhoneで承認してください。');
           var isChannelMsg = ev.kind === 42;
+          var extraTags = buildImetaTags(doneImgs);
+          if (doneImgs.length && cwToggle.checked) {
+            extraTags.push(['content-warning', cwReason.value.trim()]);
+          }
           var rTags, rKind;
           if (isChannelMsg) {
             var chId = getChannelIdForEvent(ev);
@@ -1974,10 +2171,10 @@
             var hint = relayList[0] || '';
             // Prefer relay hint stored on the original message's root tag
             (ev.tags || []).forEach(function (t) { if (t[0] === 'e' && t[1] && t[1].toLowerCase() === chId && t[2]) hint = t[2]; });
-            rTags = [['e', chId, hint, 'root'], ['e', ev.id, hint, 'reply'], ['p', ev.pubkey]].concat(buildImetaTags(doneImgs));
+            rTags = [['e', chId, hint, 'root'], ['e', ev.id, hint, 'reply'], ['p', ev.pubkey]].concat(extraTags);
             rKind = 42;
           } else {
-            rTags = buildReplyTags(ev).concat(buildImetaTags(doneImgs));
+            rTags = buildReplyTags(ev).concat(extraTags);
             rKind = 1;
           }
           signAndPublish({ kind: rKind, created_at: nowSec(), tags: rTags, content: contentWithImages(text, doneImgs) })
@@ -1986,6 +2183,9 @@
               setMsg(msg, '返信を送信しました。', 'ok');
               ta.value = '';
               ta.disabled = true;
+              cwToggle.checked = false;
+              cwReason.value = '';
+              cwReason.hidden = true;
               toast('返信を送信しました');
             })
             .catch(function (e) {
@@ -1994,11 +2194,12 @@
             });
         });
         fileInput.addEventListener('change', function(){
-          handleImageFiles(fileInput.files, replyImages, { thumbs: thumbs, msg: upMsg, onUploadingChange: function(d){ replyUploading += d; sendBtn.disabled = replyUploading>0; }, onChange: function(){} });
+          handleImageFiles(fileInput.files, replyImages, { thumbs: thumbs, msg: upMsg, onUploadingChange: function(d){ replyUploading += d; sendBtn.disabled = replyUploading>0; }, onChange: updateReplyCwVisibility });
+          updateReplyCwVisibility();
           fileInput.value='';
         });
         btnRow.appendChild(sendBtn); btnRow.appendChild(cancelBtn);
-        box.appendChild(title); box.appendChild(ta); box.appendChild(attachRow); box.appendChild(thumbs); box.appendChild(upMsg); box.appendChild(btnRow); box.appendChild(msg);
+        box.appendChild(title); box.appendChild(ta); box.appendChild(attachRow); box.appendChild(thumbs); box.appendChild(upMsg); box.appendChild(cwRow); box.appendChild(btnRow); box.appendChild(msg);
         panel.appendChild(box);
         ta.focus();
       }
@@ -3429,6 +3630,7 @@
       function openCompose() {
         composeOpen = true;
         updateComposeChrome();
+        updateComposeCwVisibility();
         var card = $('composeCard');
         if (card) card.scrollIntoView({ block: 'start', behavior: 'smooth' });
         var ta = $('composeText');
@@ -4370,6 +4572,19 @@
           return Promise.any(promises).then(function () { return signed; });
         });
       }
+      /* Compose-panel content-warning switch (NIP-36). Shown only while at
+         least one image is attached. The panel DOM is never torn down, so a
+         kept draft keeps the switch/reason as-is; a successful post resets
+         both (see doPost). */
+      function updateComposeCwVisibility() {
+        var row = $('composeCwRow');
+        if (row) row.hidden = !(composeImages && composeImages.length > 0);
+      }
+      function resetComposeCw() {
+        var t = $('composeCwToggle'); if (t) t.checked = false;
+        var r = $('composeCwReason'); if (r) { r.value = ''; r.hidden = true; }
+        updateComposeCwVisibility();
+      }
       function doPost() {
         var text = $('composeText').value.trim();
         var doneImages = composeImages.filter(function(im){ return im && im.url && im.status==='done'; });
@@ -4381,9 +4596,15 @@
         spinnerMsg($('postMsg'), 'Claveでの署名を待っています… iPhoneで承認してください。');
         var finalContent = contentWithImages(text, doneImages);
         var finalTags = buildImetaTags(doneImages);
+        var cwToggle = $('composeCwToggle');
+        if (doneImages.length && cwToggle && cwToggle.checked) {
+          var cwReasonEl = $('composeCwReason');
+          finalTags.push(['content-warning', cwReasonEl ? cwReasonEl.value.trim() : '']);
+        }
         signAndPublish({ kind: 1, created_at: nowSec(), tags: finalTags, content: finalContent })
           .then(function (signed) {
             composeImages = [];
+            resetComposeCw();
             var th = $('composeThumbs'); if (th) th.textContent='';
             var um = $('uploadMsg'); if (um) setMsg(um, '');
             $('composeText').value = '';
@@ -4754,12 +4975,21 @@
         if ($('btnRefreshChannelDir')) $('btnRefreshChannelDir').addEventListener('click', doRefreshChannelDir);
         if ($('channelSearchInput')) $('channelSearchInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); doSearchChannels(); } });
         if ($('fontSizeRange')) $('fontSizeRange').addEventListener('input', function () { applyFontScale(this.value, true); setMsg($('fontSizeMsg'), ''); });
+        if ($('toggleShowLinks')) {
+          $('toggleShowLinks').checked = showLinkTargets;
+          $('toggleShowLinks').addEventListener('change', function () { setShowLinkTargets(this.checked); });
+        }
+        if ($('composeCwToggle')) $('composeCwToggle').addEventListener('change', function () {
+          var r = $('composeCwReason');
+          if (r) { r.hidden = !this.checked; if (this.checked) r.focus(); }
+        });
         if ($('btnResetFontSize')) $('btnResetFontSize').addEventListener('click', function () { applyFontScale(100, true); setMsg($('fontSizeMsg'), '文字サイズを標準（100%）に戻しました。', 'ok'); toast('文字サイズを標準に戻しました'); });
         if ($('btnSaveBlossom')) $('btnSaveBlossom').addEventListener('click', saveBlossomSetting);
         if ($('btnResetBlossom')) $('btnResetBlossom').addEventListener('click', function(){ $('blossomServerInput').value = DEFAULT_BLOSSOM; saveBlossomSetting(); });
         if ($('btnAttachImage')) $('btnAttachImage').addEventListener('click', function(){ if ($('composeFileInput')) $('composeFileInput').click(); });
         if ($('composeFileInput')) $('composeFileInput').addEventListener('change', function(){
-          handleImageFiles($('composeFileInput').files, composeImages, { thumbs: $('composeThumbs'), msg: $('uploadMsg'), onUploadingChange: function(d){ composeUploading += d; if (composeUploading>0) $('btnPost').disabled=true; else if (signer) $('btnPost').disabled=false; }, onChange: function(){} });
+          handleImageFiles($('composeFileInput').files, composeImages, { thumbs: $('composeThumbs'), msg: $('uploadMsg'), onUploadingChange: function(d){ composeUploading += d; if (composeUploading>0) $('btnPost').disabled=true; else if (signer) $('btnPost').disabled=false; }, onChange: updateComposeCwVisibility });
+          updateComposeCwVisibility();
           $('composeFileInput').value='';
         });
 
