@@ -71,7 +71,7 @@
         }
       }
       * { box-sizing: border-box; }
-      html { -webkit-text-size-adjust: 100%; }
+      html { -webkit-text-size-adjust: 100%; height: 100%; overscroll-behavior: none; }
       body {
         margin: 0;
         background: var(--bg);
@@ -79,16 +79,40 @@
         font-family: "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Hiragino Sans", sans-serif;
         font-size: calc(15px * var(--text-scale));
         line-height: 1.6;
+        /* App shell: the page itself never scrolls. The header stays pinned
+           at the top and only .wrap (below) scrolls, so in the iOS
+           home-screen (standalone) app the tab bar can never be scrolled
+           or bounced out of view. 100dvh tracks the real visible height;
+           100vh is the fallback for older browsers. */
+        height: 100vh;
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        overscroll-behavior: none;
       }
       button, input, textarea, select { font: inherit; color: inherit; }
       button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.5rem; }
-      .wrap { max-width: 680px; margin: 0 auto; padding: 14px 14px 56px; overflow-x: hidden; }
+      .wrap {
+        max-width: 680px; width: 100%; margin: 0 auto; padding: 14px 14px 56px;
+        flex: 1 1 auto; min-height: 0;
+        overflow-y: auto; overflow-x: hidden;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+      }
       #viewTimeline, #viewProfile, #feed { overflow-x: hidden; max-width: 100%; }
       img { max-width: 100%; }
 
-      /* top navigation */
+      /* top navigation — pinned at the top of the app shell (outside the
+         scrolling area). With apple-mobile-web-app-status-bar-style:
+         black-translucent the content extends under the status bar, so
+         pad the top by the safe-area inset: the tabs then sit below the
+         status bar / notch / Dynamic Island instead of underneath it.
+         The nav's own background fills that inset area. In a normal
+         browser tab the inset is 0 and nothing changes. */
       .topnav {
-        position: sticky; top: 0; z-index: 40;
+        position: relative; flex: none; z-index: 40;
+        padding-top: env(safe-area-inset-top, 0px);
         background: var(--surface); border-bottom: 1px solid var(--line);
       }
       .topnav-inner { max-width: 680px; margin: 0 auto; padding: 8px 14px; display: flex; gap: 4px; align-items: center; }
@@ -402,7 +426,7 @@
       </div>
     </nav>
 
-    <div class="wrap">
+    <div class="wrap" id="appScroll">
 
       <!-- ================= 投稿パネル（フィード画面内のアイコンから開く） ================= -->
       <section class="card" id="composeCard" hidden aria-label="新規投稿">
@@ -810,6 +834,18 @@
       var PAGE_SIZE = 40;
 
       function $(id) { return document.getElementById(id); }
+      /* The app shell does not scroll the window: only #appScroll (.wrap)
+         scrolls, under a pinned header. All scroll save/restore goes
+         through these helpers instead of window.scrollY / scrollTo. */
+      function getScrollTop() {
+        var el = $('appScroll');
+        return el ? el.scrollTop : (window.scrollY || window.pageYOffset || 0);
+      }
+      function setScrollTop(y) {
+        var el = $('appScroll');
+        if (el) el.scrollTop = y || 0;
+        else window.scrollTo(0, y || 0);
+      }
       function bytesToHex(bytes) {
         var s = '';
         for (var i = 0; i < bytes.length; i++) s += bytes[i].toString(16).padStart(2, '0');
@@ -3293,7 +3329,7 @@
         else if (evOrId && evOrId.id) { startEv = evOrId; startId = evOrId.id; eventCache[startId] = startEv; }
         if (!startId) return;
         if (currentView !== 'thread') {
-          threadReturn = { view: currentView, scrollY: window.scrollY || window.pageYOffset || 0 };
+          threadReturn = { view: currentView, scrollY: getScrollTop() };
         }
         threadNoteId = startId;
         showView('thread');
@@ -3377,7 +3413,7 @@
         var back = threadReturn || { view: 'timeline', scrollY: 0 };
         var target = back.view === 'thread' ? 'timeline' : back.view;
         showView(target);
-        if (target === 'timeline') window.scrollTo(0, back.scrollY || 0);
+        if (target === 'timeline') setScrollTop(back.scrollY || 0);
       }
 
       /* ---------- views & profile ---------- */
@@ -3420,7 +3456,7 @@
 
       function showView(name) {
         if (currentView === 'timeline' && name !== 'timeline') {
-          timelineScrollY = window.scrollY || window.pageYOffset || 0;
+          timelineScrollY = getScrollTop();
         }
         if (name === 'settings' && ['timeline','search','messages','notifications'].indexOf(currentView) !== -1) tabBeforeSettings = currentView;
         if (name === 'profile' && ['timeline','search','messages','notifications'].indexOf(currentView) !== -1) tabBeforeProfile = currentView;
@@ -3439,11 +3475,11 @@
         var nN = $('navNotifications'); if (nN) nN.setAttribute('aria-selected', name === 'notifications' ? 'true' : 'false');
         $('navSettings').setAttribute('aria-selected', name === 'settings' ? 'true' : 'false');
         if (name === 'timeline') {
-          window.scrollTo(0, timelineScrollY || 0);
+          setScrollTop(timelineScrollY || 0);
         } else if (['search','messages','notifications'].indexOf(name) !== -1) {
-          window.scrollTo(0, 0);
+          setScrollTop(0);
         } else if (name !== 'profile' && name !== 'thread') {
-          window.scrollTo(0, 0);
+          setScrollTop(0);
         }
         updateComposeChrome();
         if (name === 'search') loadUniverseFeed();
@@ -4359,7 +4395,7 @@
             addEventToFeed(signed);
             if (currentView === 'search') prependToSearchFeed(signed);
             closeCompose();
-            if (currentView === 'timeline') window.scrollTo(0, 0);
+            if (currentView === 'timeline') setScrollTop(0);
           })
           .catch(function (e) {
             setMsg($('postMsg'), '投稿に失敗しました：' + errText(e), 'err');
