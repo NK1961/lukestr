@@ -304,6 +304,13 @@
       .toggle-label input[type="checkbox"] { width: 20px; height: 20px; flex: none; accent-color: var(--accent); cursor: pointer; }
       .setting-toggle { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
       .setting-toggle p { margin: 4px 0 0; }
+      .setting-select { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+      .setting-select p { margin: 4px 0 0; }
+      select.history-select {
+        width: 100%; margin-top: 6px; background: var(--surface); color: var(--ink);
+        border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; line-height: 1.55; cursor: pointer;
+      }
+      select.history-select:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
       .cw-compose { margin-top: 10px; }
       .cw-compose input[type="text"] { width: 100%; margin-top: 6px; }
       .thumb-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
@@ -533,6 +540,9 @@
           </div>
           <p class="msg muted" id="searchFeedStatus" role="status">読み込み中…</p>
           <div id="searchFeed"></div>
+          <div class="btn-row">
+            <button class="btn plain" id="btnUniverseMore" type="button" disabled>もっと読み込む</button>
+          </div>
         </section>
       </div>
 
@@ -686,6 +696,17 @@
               <span>投稿内のリンク先を表示</span>
             </label>
             <p class="small muted">オフにすると、投稿内のリンクはドメイン名だけの表示になります（タップするとリンク先を開きます）。画像の表示には影響しません。</p>
+          </div>
+          <div class="setting-select">
+            <label class="field-label" for="historyPeriodSelect" style="margin-top:0;">タイムラインを遡る期間</label>
+            <select class="history-select" id="historyPeriodSelect" aria-describedby="historyPeriodHelp">
+              <option value="86400">24時間</option>
+              <option value="259200" selected>3日</option>
+              <option value="604800">7日</option>
+              <option value="2592000">30日</option>
+            </select>
+            <p class="small muted" id="historyPeriodHelp">「フォロー中」と「ユニバース」の自動読み込みで、過去の投稿をどこまで遡るかの目安です。読み込み済みの期間より古い投稿は、各画面の「もっと読み込む」でも読み込めます。変更は次回の読み込みから反映されます。</p>
+            <p class="msg" id="historyMsg" role="status"></p>
           </div>
         </section>
 
@@ -864,9 +885,15 @@
       var LS_CHANNELS = 'nostrclient.channels.v1';
       var LS_FEED_REPLIES = 'nostrclient.feedReplies.v1';
       var LS_SHOW_LINKS = 'nostrclient.showLinkTargets.v1';
+      var LS_HISTORY = 'nostrclient.historyPeriod.v1';
       var DEFAULT_BLOSSOM = 'https://blossom.nostr.build';
       var FALLBACK_BLOSSOM = 'https://blossom.primal.net';
-      var PAGE_SIZE = 40;
+      var PAGE_SIZE = 100;
+      var HISTORY_PERIODS = [86400, 259200, 604800, 2592000]; // 24時間 / 3日 / 7日 / 30日
+      var HISTORY_DEFAULT = 259200; // 3日
+      var MAX_AUTO_BATCHES = 12;    // 自動遡り: 初回分を含む上限バッチ数
+      var MAX_AUTO_FETCHED = 1200;  // 自動遡り: 1回の読み込みで取得する上限件数
+      var FEED_DOM_CAP = 1500;      // DOMに保持するカード数の上限（自動遡りの上限より大きく）
 
       function $(id) { return document.getElementById(id); }
       /* The app shell does not scroll the window: only #appScroll (.wrap)
@@ -1071,6 +1098,32 @@
       try { feedShowReplies = localStorage.getItem(LS_FEED_REPLIES) === '1'; } catch (e) {}
       var showLinkTargets = true; // 設定「投稿内のリンク先を表示」（既定オン＝従来表示）
       try { showLinkTargets = localStorage.getItem(LS_SHOW_LINKS) !== '0'; } catch (e) {}
+      var historyPeriodSec = HISTORY_DEFAULT; // 設定「タイムラインを遡る期間」（自動遡りの目標）
+      try {
+        var hp = parseInt(localStorage.getItem(LS_HISTORY) || '', 10);
+        if (HISTORY_PERIODS.indexOf(hp) !== -1) historyPeriodSec = hp;
+      } catch (e) {}
+      /* --- 自動遡り（バックフィル）の状態: フォロー中フィード --- */
+      var feedGen = 0;               // startFeedのたびに増やし、古い遡りループを無効化する
+      var feedLoadStartedAt = 0;     // この読み込みを開始した時刻（期間判定の基準）
+      var feedOldestMain = null;     // kind 1/6 の最古 created_at（メイン側カーソル）
+      var feedOldestChannel = null;  // kind 42 の最古 created_at（チャンネル側カーソル）
+      var feedMainExhausted = false;
+      var feedChannelExhausted = false;
+      var feedBackfilling = false;   // 自動遡り実行中
+      var feedManualLoading = false; // 「もっと読み込む」実行中
+      /* --- 自動遡り（バックフィル）の状態: ユニバースフィード --- */
+      var universeGen = 0;
+      var universeMode = 'universe'; // 'universe' | 'search'（検索結果表示中は遡りを止める）
+      var universeIds = new Set();
+      var universeCount = 0;
+      var universeOldest = null;
+      var universeFetched = 0;
+      var universeExhausted = false;
+      var universeBackfilling = false;
+      var universeManualLoading = false;
+      var universeLoadStartedAt = 0;
+      var universePeriodUsed = 0;    // 読み込み済みユニバースが使った期間（延長時の再開判定用）
       var cwRevealed = {}; // NIP-36: 表示済みにしたイベントid（メモリ内のみ・保存しない）
       var profiles = {};        // pubkey -> {name, display_name, picture, about, nip05, ...}
       var profileRequested = {};
@@ -1209,8 +1262,16 @@
         pendingAuthors = {};
         if (!authors.length || !pool) return;
         authors.forEach(function (a) { profileRequested[a] = true; });
-        queryWithTimeout({ kinds: [0], authors: authors }, 9000).then(function (events) {
-          (events || []).forEach(function (ev) {
+        // 100件バッチで著者が一気に増えても、1クエリが大きくなりすぎないよう
+        // 著者リストを50件ずつに分割して並行取得する（engagement側と同じ方式）。
+        var jobs = [];
+        for (var c = 0; c < authors.length; c += 50) {
+          jobs.push(queryWithTimeout({ kinds: [0], authors: authors.slice(c, c + 50) }, 9000));
+        }
+        Promise.all(jobs).then(function (results) {
+          var events = [];
+          results.forEach(function (r) { (r || []).forEach(function (ev) { events.push(ev); }); });
+          events.forEach(function (ev) {
             try {
               var meta = JSON.parse(ev.content || '{}');
               var prev = profiles[ev.pubkey];
@@ -3232,7 +3293,7 @@
           }
         }
         if (!inserted) feed.appendChild(card);
-        while (feed.children.length > 300) {
+        while (feed.children.length > FEED_DOM_CAP) {
           var lastNode = feed.children[feed.children.length - 1];
           feedIds.delete(lastNode.dataset.id);
           feed.removeChild(lastNode);
@@ -3257,13 +3318,21 @@
         if (ev.id) eventCache[ev.id] = ev;
         feedReceived++;
         if (oldestTs === null || ev.created_at < oldestTs) oldestTs = ev.created_at;
+        // フィルタ別の最古カーソル。最小値だけを更新するので、購読経由で届く
+        // 新しい投稿（ライブ到着分）がカーソルを巻き戻すことはない。
+        // 非表示の返信もここを通るため、カーソル前進の対象に含まれる。
+        if (ev.kind === 42) {
+          if (feedOldestChannel === null || ev.created_at < feedOldestChannel) feedOldestChannel = ev.created_at;
+        } else {
+          if (feedOldestMain === null || ev.created_at < feedOldestMain) feedOldestMain = ev.created_at;
+        }
         // フォロー中のみ: 「投稿のみ」モードでは返信を表示せず保持だけする
         // （トグル切替時に再取得なしで表示できるように）
         if (feedMode === 'home' && !feedShowReplies && isFeedReply(ev)) {
           feedHidden.push(ev);
-          if (feedHidden.length > 300) {
+          if (feedHidden.length > MAX_AUTO_FETCHED) {
             feedHidden.sort(function (a, b) { return b.created_at - a.created_at; });
-            feedHidden.splice(300).forEach(function (h) { feedIds.delete(h.id); });
+            feedHidden.splice(MAX_AUTO_FETCHED).forEach(function (h) { feedIds.delete(h.id); });
           }
           return;
         }
@@ -3361,11 +3430,194 @@
             }
           });
         }
+        if (feedBackfilling) { updateFeedProgressStatus(); return; }
+        if (feedManualLoading) { setMsg($('feedStatus'), '古い投稿を読み込み中…'); return; }
         if (feedCount > 0) {
           setMsg($('feedStatus'), feedCount + ' 件を表示中');
         } else if (feedReceived > 0) {
           setMsg($('feedStatus'), 'この範囲の投稿はすべて返信でした。「返信も含む」に切り替えると表示されます。');
         }
+      }
+      /* ---------- 遡り期間の設定 ---------- */
+      function setHistoryPeriod(sec) {
+        var v = parseInt(sec, 10);
+        if (HISTORY_PERIODS.indexOf(v) === -1) return;
+        historyPeriodSec = v;
+        try { localStorage.setItem(LS_HISTORY, String(v)); } catch (e) { /* ignore */ }
+        var sel = $('historyPeriodSelect');
+        if (sel) sel.value = String(v);
+        setMsg($('historyMsg'), '保存しました。次回のタイムライン読み込みから反映されます（読み込み済みのフィードでは「もっと読み込む」やタブの再表示で続きを遡れます）。', 'ok');
+      }
+      function agoText(ts) {
+        if (!ts) return '';
+        var diff = nowSec() - ts;
+        if (diff < 3600) return '1時間以内';
+        if (diff < 86400) return Math.max(1, Math.round(diff / 3600)) + '時間前';
+        var days = diff / 86400;
+        return (days >= 10 ? String(Math.round(days)) : String(Math.round(days * 10) / 10)) + '日前';
+      }
+      /* ---------- フォロー中フィードの自動遡り ---------- */
+      function currentFeedOldest() {
+        var vals = [];
+        if (feedOldestMain !== null) vals.push(feedOldestMain);
+        if (feedOldestChannel !== null) vals.push(feedOldestChannel);
+        if (!vals.length) return oldestTs;
+        return Math.min.apply(null, vals);
+      }
+      function feedTargetTs() { return (feedLoadStartedAt || nowSec()) - historyPeriodSec; }
+      // 期間到達はフィルタ別に判定する（片方だけ古くても、もう片方の
+      // 未到達分が欠けないように）。履歴が尽きたフィルタは到達扱い。
+      function feedReachedPeriod() {
+        var target = feedTargetTs();
+        var mainOk = feedMainExhausted || (feedOldestMain !== null && feedOldestMain <= target);
+        var chIds = (feedMode === 'home') ? channelIds() : [];
+        var chOk = !chIds.length || feedChannelExhausted || (feedOldestChannel !== null && feedOldestChannel <= target);
+        return mainOk && chOk;
+      }
+      function feedAllExhausted() {
+        if (!feedMainExhausted) return false;
+        var chIds = (feedMode === 'home') ? channelIds() : [];
+        return !chIds.length || feedChannelExhausted;
+      }
+      function updateFeedProgressStatus() {
+        var oldest = currentFeedOldest();
+        var ago = oldest ? agoText(oldest) : '';
+        setMsg($('feedStatus'), feedReceived + ' 件取得' + (ago ? '・' + ago + 'まで' : '') + '読み込み中…');
+      }
+      // 読み込み完了時のステータスと「もっと読み込む」の有効/無効を確定する
+      function finalizeFeedLoad() {
+        if (feedCount === 0 && feedMode === 'home' && !feedShowReplies && feedReceived > 0) {
+          // 取得できた投稿がすべて返信だった場合は「空」ではない。
+          var feedR = $('feed');
+          var en = feedR.querySelector('.empty-note');
+          if (en) en.remove();
+          setMsg($('feedStatus'), feedAllExhausted()
+            ? 'この範囲の投稿はすべて返信でした。「返信も含む」に切り替えると表示されます。'
+            : 'この範囲の投稿はすべて返信でした。「返信も含む」に切り替えると表示されます。「もっと読み込む」でもっと古い投稿も探せます。');
+          $('btnMore').disabled = feedAllExhausted();
+        } else if (feedCount === 0) {
+          var emptyMsg;
+          if (feedMode === 'home') {
+            emptyMsg = 'フォロー中の投稿が見つかりませんでした。フォローしている人の最近の投稿がないか、リレーの応答がない可能性があります。';
+          } else {
+            emptyMsg = '投稿が見つかりませんでした。リレーの応答がないか、まだ投稿がない可能性があります。';
+          }
+          setMsg($('feedStatus'), emptyMsg);
+          var feed = $('feed');
+          if (!feed.querySelector('.empty-note')) {
+            var p = document.createElement('p');
+            p.className = 'empty-note';
+            p.textContent = feedMode === 'home' ? '（フォロー中の投稿はまだありません）' : '（表示できる投稿がありません）';
+            feed.appendChild(p);
+          }
+          $('btnMore').disabled = true;
+        } else {
+          var oldest = currentFeedOldest();
+          var suffix = feedAllExhausted() ? '（これ以上古い投稿はありません）' : (oldest ? '（' + agoText(oldest) + 'まで）' : '');
+          setMsg($('feedStatus'), feedCount + ' 件を表示中' + suffix);
+          $('btnMore').disabled = feedAllExhausted();
+        }
+        updateRelayStatus();
+      }
+      // 古い方向へ1バッチ分（メイン/チャンネル各フィルタ limit=PAGE_SIZE）を取得する。
+      // カーソルはフィルタ別に、返ってきた生イベントの最古値で前進させる
+      // （重複で表示に追加されなかった分も前進に数える）。
+      function fetchFeedBatchOnce() {
+        if (!pool) return Promise.resolve(false);
+        var jobs = [];
+        if (!feedMainExhausted) {
+          var f;
+          if (feedMode === 'home') f = { kinds: [1, 6], authors: homeAuthors(), limit: PAGE_SIZE };
+          else f = { kinds: [1], limit: PAGE_SIZE };
+          f.until = (feedOldestMain !== null) ? feedOldestMain - 1 : (feedLoadStartedAt || nowSec());
+          jobs.push(queryWithTimeout(f, 12000).then(function (events) { return { which: 'main', events: events || [] }; }));
+        }
+        var chIds = (feedMode === 'home') ? channelIds() : [];
+        if (chIds.length && !feedChannelExhausted) {
+          var cf = { kinds: [42], limit: PAGE_SIZE };
+          cf['#e'] = chIds.slice();
+          cf.until = (feedOldestChannel !== null) ? feedOldestChannel - 1 : (feedLoadStartedAt || nowSec());
+          jobs.push(queryWithTimeout(cf, 12000).then(function (events) { return { which: 'channel', events: events || [] }; }));
+        }
+        if (!jobs.length) return Promise.resolve(false);
+        return Promise.all(jobs).then(function (results) {
+          var progressed = false;
+          results.forEach(function (r) {
+            var evs = r.events;
+            if (!evs.length) {
+              if (r.which === 'main') feedMainExhausted = true;
+              else feedChannelExhausted = true;
+              return;
+            }
+            var minTs = null;
+            evs.forEach(function (ev) { if (minTs === null || ev.created_at < minTs) minTs = ev.created_at; });
+            if (r.which === 'main') { if (feedOldestMain === null || minTs < feedOldestMain) feedOldestMain = minTs; }
+            else { if (feedOldestChannel === null || minTs < feedOldestChannel) feedOldestChannel = minTs; }
+            evs.forEach(function (ev) { addEventToFeed(ev); });
+            progressed = true;
+          });
+          return progressed;
+        }).catch(function () { return false; });
+      }
+      // 初回バッチ（購読）完了後に呼ばれる自動遡りループ。
+      // 期間の境界・安全上限（バッチ数/件数）・履歴枯渇のいずれかで止まる。
+      function runFeedAutoBackfill(gen) {
+        if (gen !== feedGen) return;
+        if (!pool) { finalizeFeedLoad(); return; }
+        feedBackfilling = true;
+        $('btnMore').disabled = true;
+        var batches = 1; // 初回購読分を1バッチ目として数える
+        function step() {
+          if (gen !== feedGen) return;
+          var reachedPeriod = feedReachedPeriod();
+          var capped = (batches >= MAX_AUTO_BATCHES || feedReceived >= MAX_AUTO_FETCHED);
+          if (reachedPeriod || capped || feedAllExhausted()) {
+            feedBackfilling = false;
+            finalizeFeedLoad();
+            return;
+          }
+          updateFeedProgressStatus();
+          fetchFeedBatchOnce().then(function (progressed) {
+            if (gen !== feedGen) return;
+            batches++;
+            if (!progressed) {
+              feedBackfilling = false;
+              finalizeFeedLoad();
+              return;
+            }
+            step();
+          });
+        }
+        step();
+      }
+      // 「もっと読み込む」: 1タップで最大3バッチ、または新規約50件まで遡る。
+      // ライブ購読は閉じない（新しい投稿の到着はカーソルに影響しない）。
+      function loadMoreFeed() {
+        if (feedBackfilling || feedManualLoading || !pool) return;
+        if (feedAllExhausted()) { $('btnMore').disabled = true; finalizeFeedLoad(); return; }
+        if (feedOldestMain === null && feedOldestChannel === null && oldestTs === null) return;
+        feedManualLoading = true;
+        $('btnMore').disabled = true;
+        setMsg($('feedStatus'), '古い投稿を読み込み中…');
+        var gen = feedGen;
+        var startReceived = feedReceived;
+        var batches = 0;
+        function done() {
+          if (gen !== feedGen) return;
+          feedManualLoading = false;
+          finalizeFeedLoad();
+        }
+        function step() {
+          if (gen !== feedGen) { feedManualLoading = false; return; }
+          if (batches >= 3 || (feedReceived - startReceived) >= 50 || feedAllExhausted()) { done(); return; }
+          fetchFeedBatchOnce().then(function (progressed) {
+            if (gen !== feedGen) { feedManualLoading = false; return; }
+            batches++;
+            if (!progressed) { done(); return; }
+            step();
+          });
+        }
+        step();
       }
       function subscribeFeed(untilTs) {
         if (!pool) return;
@@ -3399,35 +3651,10 @@
           if (finished) return;
           finished = true;
           if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
-          $('btnMore').disabled = false;
-          if (feedCount === 0 && feedMode === 'home' && !feedShowReplies && feedReceived > 0) {
-            // 取得できた投稿がすべて返信だった場合は「空」ではない。
-            // 空表示は出さず、「もっと読み込む」で続きを探せる状態にする。
-            var feedR = $('feed');
-            var en = feedR.querySelector('.empty-note');
-            if (en) en.remove();
-            setMsg($('feedStatus'), 'この範囲の投稿はすべて返信でした。「返信も含む」に切り替えると表示されます。「もっと読み込む」でもっと古い投稿も探せます。');
-          } else if (feedCount === 0) {
-            var emptyMsg;
-            if (feedMode === 'home') {
-              emptyMsg = 'フォロー中の投稿が見つかりませんでした。フォローしている人の最近の投稿がないか、リレーの応答がない可能性があります。';
-            } else {
-              emptyMsg = '投稿が見つかりませんでした。リレーの応答がないか、まだ投稿がない可能性があります。';
-            }
-            setMsg($('feedStatus'), emptyMsg);
-            var feed = $('feed');
-            if (!feed.querySelector('.empty-note')) {
-              var p = document.createElement('p');
-              p.className = 'empty-note';
-              p.textContent = feedMode === 'home' ? '（フォロー中の投稿はまだありません）' : '（表示できる投稿がありません）';
-              feed.appendChild(p);
-            }
-            if (feedMode === 'home' && !chIds.length) $('btnMore').disabled = true;
-            else if (feedMode === 'home' && chIds.length) $('btnMore').disabled = true;
-          } else {
-            setMsg($('feedStatus'), feedCount + ' 件を表示中');
-          }
-          updateRelayStatus();
+          // 初回読み込み（until指定なし）が終わったら、そのまま自動遡りへ。
+          // 購読自体は閉じず、新しい投稿は引き続きライブで届く。
+          if (!untilTs) { runFeedAutoBackfill(feedGen); return; }
+          finalizeFeedLoad();
         }
         // nostr-tools 2.17.2: subscribeMany(relays, filter, params) takes a
         // single filter object — passing [filter] makes the pool wrap it
@@ -3436,7 +3663,8 @@
         feedSub = pool.subscribeMany(relayList, filter, {
           onevent: function (ev) {
             addEventToFeed(ev);
-            if (feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中');
+            if (feedBackfilling) updateFeedProgressStatus();
+            else if (!feedManualLoading && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中');
           },
           oneose: function () { maybeFinish(); },
           onclose: function () { if (!finished) updateRelayStatus(); }
@@ -3445,7 +3673,8 @@
           feedChannelSub = pool.subscribeMany(relayList, channelFilter, {
             onevent: function (ev) {
               addEventToFeed(ev);
-              if (feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中');
+              if (feedBackfilling) updateFeedProgressStatus();
+              else if (!feedManualLoading && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中');
             },
             oneose: function () { maybeFinish(); },
             onclose: function () { if (!finished) updateRelayStatus(); }
@@ -3467,6 +3696,14 @@
         if (feedSub) { try { feedSub.close(); } catch (e) {} feedSub = null; }
         if (feedChannelSub) { try { feedChannelSub.close(); } catch (e) {} feedChannelSub = null; }
         if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
+        feedGen++;
+        feedLoadStartedAt = nowSec();
+        feedOldestMain = null;
+        feedOldestChannel = null;
+        feedMainExhausted = false;
+        feedChannelExhausted = false;
+        feedBackfilling = false;
+        feedManualLoading = false;
         feedIds = new Set();
         feedCount = 0;
         oldestTs = null;
@@ -3649,6 +3886,7 @@
         var empty = box.querySelector('.empty-note');
         if (empty) empty.remove();
         eventCache[signed.id] = signed;
+        if (universeMode === 'universe' && !universeIds.has(signed.id)) { universeIds.add(signed.id); universeCount++; }
         var card = buildNoteCard(signed);
         if (box.firstChild) box.insertBefore(card, box.firstChild);
         else box.appendChild(card);
@@ -4049,17 +4287,168 @@
         if (!list.length) { var p = document.createElement('p'); p.className = 'empty-note'; p.textContent = '（表示できる投稿がありません）'; box.appendChild(p); return; }
         list.forEach(function (ev) { eventCache[ev.id] = ev; box.appendChild(buildNoteCard(ev)); queueProfile(ev.pubkey); queueEngagementForEvent(ev); });
       }
+      /* ---------- ユニバースフィードの自動遡り（フォロー中と同じ仕組み） ---------- */
+      function insertUniverseCard(ev) {
+        var box = $('searchFeed');
+        var empty = box.querySelector('.empty-note');
+        if (empty) empty.remove();
+        var card = buildNoteCard(ev);
+        var inserted = false;
+        var children = box.children;
+        for (var i = 0; i < children.length; i++) {
+          if (Number(children[i].dataset.ts) < ev.created_at) { box.insertBefore(card, children[i]); inserted = true; break; }
+        }
+        if (!inserted) box.appendChild(card);
+        while (box.children.length > FEED_DOM_CAP) {
+          var lastNode = box.children[box.children.length - 1];
+          universeIds.delete(lastNode.dataset.id);
+          box.removeChild(lastNode);
+          universeCount--;
+        }
+        queueProfile(ev.pubkey);
+        queueEngagementForEvent(ev);
+      }
+      function addUniverseEvent(ev) {
+        if (!ev || ev.kind !== 1 || !ev.id || universeIds.has(ev.id)) return;
+        universeIds.add(ev.id);
+        eventCache[ev.id] = ev;
+        universeFetched++;
+        if (universeOldest === null || ev.created_at < universeOldest) universeOldest = ev.created_at;
+        universeCount++;
+        insertUniverseCard(ev);
+      }
+      function universeTargetTs() { return (universeLoadStartedAt || nowSec()) - historyPeriodSec; }
+      function updateUniverseProgressStatus() {
+        var ago = universeOldest ? agoText(universeOldest) : '';
+        setMsg($('searchFeedStatus'), universeFetched + ' 件取得' + (ago ? '・' + ago + 'まで' : '') + '読み込み中…');
+      }
+      function finalizeUniverseLoad() {
+        var btn = $('btnUniverseMore');
+        if (universeMode !== 'universe') { if (btn) btn.disabled = true; return; }
+        if (universeCount === 0) {
+          setMsg($('searchFeedStatus'), '投稿が見つかりませんでした。リレーの応答がないか、まだ投稿がない可能性があります。');
+          var box = $('searchFeed');
+          if (box && !box.querySelector('.empty-note')) {
+            var p = document.createElement('p');
+            p.className = 'empty-note';
+            p.textContent = '（表示できる投稿がありません）';
+            box.appendChild(p);
+          }
+          if (btn) btn.disabled = true;
+        } else {
+          var suffix = universeExhausted ? '（これ以上古い投稿はありません）' : (universeOldest ? '（' + agoText(universeOldest) + 'まで）' : '');
+          setMsg($('searchFeedStatus'), universeCount + ' 件を表示中' + suffix);
+          if (btn) btn.disabled = universeExhausted;
+        }
+      }
+      function fetchUniverseBatchOnce() {
+        if (!pool) return Promise.resolve(false);
+        var f = { kinds: [1], limit: PAGE_SIZE };
+        if (universeOldest !== null) f.until = universeOldest - 1;
+        return queryWithTimeout(f, 12000).then(function (events) {
+          var evs = events || [];
+          if (!evs.length) { universeExhausted = true; return false; }
+          var minTs = null;
+          evs.forEach(function (ev) { if (minTs === null || ev.created_at < minTs) minTs = ev.created_at; });
+          if (universeOldest === null || minTs < universeOldest) universeOldest = minTs;
+          evs.forEach(function (ev) { addUniverseEvent(ev); });
+          return true;
+        }).catch(function () { return false; });
+      }
+      // fetchedBase: この遡りラン開始時点の取得件数（上限はランごとに数える）
+      function runUniverseAutoBackfill(gen, fetchedBase) {
+        if (gen !== universeGen || !pool) { finalizeUniverseLoad(); return; }
+        universeBackfilling = true;
+        var btn = $('btnUniverseMore');
+        if (btn) btn.disabled = true;
+        var batches = 0;
+        function step() {
+          if (gen !== universeGen) return;
+          var reachedPeriod = (universeOldest !== null && universeOldest <= universeTargetTs());
+          var capped = (batches >= MAX_AUTO_BATCHES || (universeFetched - fetchedBase) >= MAX_AUTO_FETCHED);
+          if (reachedPeriod || capped || universeExhausted) {
+            universeBackfilling = false;
+            finalizeUniverseLoad();
+            return;
+          }
+          updateUniverseProgressStatus();
+          fetchUniverseBatchOnce().then(function (progressed) {
+            if (gen !== universeGen) return;
+            batches++;
+            if (!progressed) {
+              universeBackfilling = false;
+              finalizeUniverseLoad();
+              return;
+            }
+            step();
+          });
+        }
+        step();
+      }
+      function resetUniverseState() {
+        universeGen++;
+        universeIds = new Set();
+        universeCount = 0;
+        universeOldest = null;
+        universeFetched = 0;
+        universeExhausted = false;
+        universeBackfilling = false;
+        universeManualLoading = false;
+        universeLoadStartedAt = nowSec();
+        universePeriodUsed = historyPeriodSec;
+        var box = $('searchFeed');
+        if (box) box.textContent = '';
+        var btn = $('btnUniverseMore');
+        if (btn) btn.disabled = true;
+      }
+      // 「もっと読み込む」（ユニバース）: 1タップで最大3バッチ、または新規約50件まで
+      function loadMoreUniverse() {
+        if (universeMode !== 'universe' || universeBackfilling || universeManualLoading || !pool) return;
+        if (universeExhausted) { finalizeUniverseLoad(); return; }
+        if (universeOldest === null) return;
+        universeManualLoading = true;
+        var btn = $('btnUniverseMore');
+        if (btn) btn.disabled = true;
+        setMsg($('searchFeedStatus'), '古い投稿を読み込み中…');
+        var gen = universeGen;
+        var startFetched = universeFetched;
+        var batches = 0;
+        function done() {
+          if (gen !== universeGen) return;
+          universeManualLoading = false;
+          finalizeUniverseLoad();
+        }
+        function step() {
+          if (gen !== universeGen) { universeManualLoading = false; return; }
+          if (batches >= 3 || (universeFetched - startFetched) >= 50 || universeExhausted) { done(); return; }
+          fetchUniverseBatchOnce().then(function (progressed) {
+            if (gen !== universeGen) { universeManualLoading = false; return; }
+            batches++;
+            if (!progressed) { done(); return; }
+            step();
+          });
+        }
+        step();
+      }
       function loadUniverseFeed() {
-        if (universeLoaded || !pool) return;
+        if (!pool) return;
+        if (universeMode === 'search') return; // 検索結果の表示中は上書きしない
+        if (universeLoaded) {
+          // 読み込み済みでも、設定期間が長くなっていたら現在位置から遡りを再開する
+          if (historyPeriodSec > universePeriodUsed && !universeExhausted && !universeBackfilling && !universeManualLoading) {
+            universePeriodUsed = historyPeriodSec;
+            runUniverseAutoBackfill(universeGen, universeFetched);
+          }
+          return;
+        }
         universeLoaded = true;
+        universeMode = 'universe';
+        resetUniverseState();
         setMsg($('searchFeedStatus'), '読み込み中…');
         $('searchFeedTitle').textContent = 'ユニバース';
-        queryWithTimeout({ kinds: [1], limit: 40 }, 12000).then(function (events) {
-          setMsg($('searchFeedStatus'), (events || []).length + ' 件を表示中');
-          renderInto($('searchFeed'), events);
-        });
+        runUniverseAutoBackfill(universeGen, 0);
       }
-      function reloadUniverseFeed() { universeLoaded = false; loadUniverseFeed(); }
+      function reloadUniverseFeed() { universeLoaded = false; universeMode = 'universe'; loadUniverseFeed(); }
       function queryOnRelays(relays, filter, ms) {
         if (!pool) return Promise.resolve([]);
         var timeout = new Promise(function (res) { setTimeout(function () { res([]); }, ms || 12000); });
@@ -4084,6 +4473,13 @@
         }
         setMsg($('searchMsg'), '');
         spinnerMsg($('searchMsg'), '検索リレーで検索しています…');
+        // ユニバースの遡りを止めて検索結果モードへ（「もっと読み込む」は無効化）
+        universeGen++;
+        universeBackfilling = false;
+        universeManualLoading = false;
+        universeMode = 'search';
+        var ub = $('btnUniverseMore');
+        if (ub) ub.disabled = true;
         $('searchFeedTitle').textContent = '検索結果：「' + q + '」';
         $('btnSearchClear').hidden = false;
         queryOnRelays([SEARCH_RELAY], { kinds: [1], search: q, limit: 30 }, 15000).then(function (events) {
@@ -4102,10 +4498,9 @@
       }
       function reloadUniverseFeedSoft() {
         $('searchFeedTitle').textContent = 'ユニバース';
-        queryWithTimeout({ kinds: [1], limit: 40 }, 12000).then(function (events) {
-          setMsg($('searchFeedStatus'), (events || []).length + ' 件を表示中');
-          renderInto($('searchFeed'), events);
-        });
+        universeLoaded = false;
+        universeMode = 'universe';
+        loadUniverseFeed();
       }
       function clearSearch() {
         $('searchInput').value = '';
@@ -4979,6 +5374,11 @@
           $('toggleShowLinks').checked = showLinkTargets;
           $('toggleShowLinks').addEventListener('change', function () { setShowLinkTargets(this.checked); });
         }
+        if ($('historyPeriodSelect')) {
+          $('historyPeriodSelect').value = String(historyPeriodSec);
+          $('historyPeriodSelect').addEventListener('change', function () { setHistoryPeriod(this.value); });
+        }
+        if ($('btnUniverseMore')) $('btnUniverseMore').addEventListener('click', function () { loadMoreUniverse(); });
         if ($('composeCwToggle')) $('composeCwToggle').addEventListener('change', function () {
           var r = $('composeCwReason');
           if (r) { r.hidden = !this.checked; if (this.checked) r.focus(); }
@@ -5011,12 +5411,7 @@
           if (feedMode === 'home') { followList = null; followListStatus = ''; followFetchPromise = null; }
           startFeed(); toast('更新しています');
         });
-        $('btnMore').addEventListener('click', function () {
-          if (oldestTs === null) return;
-          $('btnMore').disabled = true;
-          setMsg($('feedStatus'), '古い投稿を読み込み中…');
-          subscribeFeed(oldestTs - 1);
-        });
+        $('btnMore').addEventListener('click', function () { loadMoreFeed(); });
         $('btnSaveRelays').addEventListener('click', function () {
           if (!NT) { setMsg($('relayMsg'), 'ライブラリの読み込みが終わってから保存してください。', 'err'); return; }
           var parsed = parseRelayTextarea();
