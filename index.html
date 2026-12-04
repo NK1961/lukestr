@@ -1112,6 +1112,24 @@
       var feedChannelExhausted = false;
       var feedBackfilling = false;   // 自動遡り実行中
       var feedManualLoading = false; // 「もっと読み込む」実行中
+      var feedDisplayOldest = null;  // 表示用「最古」: フィードに受理されたイベントのラッパー created_at の最小値（ステータス表示専用。バックフィル判定カーソルとは分ける）
+      /* --- タイムラインキャッシュ (IndexedDB) の状態 --- */
+      var cacheDbPromise = null;     // Promise<IDBDatabase|null>
+      var cacheDisabled = false;     // IndexedDB が使えない環境では恒常的に無効化
+      var cacheFingerprint = null;   // このセッションで照合済みの設定フィンガープリント
+      var cachePendingEvents = {};   // id -> event（書き込み待ち）
+      var cachePendingProfiles = {}; // pk -> meta（書き込み待ち）
+      var cacheFlushTimer = null;
+      var cacheRendering = false;    // キャッシュ描画中は書き込みキューに入れない
+      var feedFromCache = false;     // この読み込みでキャッシュから描画したか
+      var cacheNewestMain = null;    // キャッシュ内のメイン側 (kind 1/6) 最新 created_at
+      var cacheNewestChannel = null; // キャッシュ内のチャンネル側 (kind 42) 最新 created_at
+      var subOldestMain = null;      // 今回の購読で届いたメイン側の最古（差分取得の判定用）
+      var subOldestChannel = null;   // 今回の購読で届いたチャンネル側の最古
+      var gapOldestMain = null;      // 差分取得カーソル（メイン側）
+      var gapOldestChannel = null;   // 差分取得カーソル（チャンネル側）
+      var gapMainDone = true;
+      var gapChannelDone = true;
       /* --- 自動遡り（バックフィル）の状態: ユニバースフィード --- */
       var universeGen = 0;
       var universeMode = 'universe'; // 'universe' | 'search'（検索結果表示中は遡りを止める）
@@ -1279,6 +1297,7 @@
                 meta._ts = ev.created_at;
                 meta._emoji = emojiMapFromTags(ev.tags);
                 profiles[ev.pubkey] = meta;
+                queueCacheProfile(ev.pubkey, meta);
               }
             } catch (e) { /* ignore malformed metadata */ }
           });
@@ -1296,6 +1315,7 @@
               meta._ts = best.created_at;
               meta._emoji = emojiMapFromTags(best.tags);
               profiles[pk] = meta;
+              queueCacheProfile(pk, meta);
               updateAuthorUI(pk);
             } catch (e) { /* ignore */ }
           }
@@ -3326,6 +3346,12 @@
         } else {
           if (feedOldestMain === null || ev.created_at < feedOldestMain) feedOldestMain = ev.created_at;
         }
+        // 表示用の最古は、フィードに受理されたイベントのラッパー created_at
+        // だけで更新する。kind 6（リポスト）はラッパー（リポスト自体）の
+        // created_at であり、内側の元投稿の created_at は決して使わない。
+        // バッチの生結果に混ざる未受理イベントにも引っ張られない。
+        if (feedDisplayOldest === null || ev.created_at < feedDisplayOldest) feedDisplayOldest = ev.created_at;
+        queueCacheEvent(ev);
         // フォロー中のみ: 「投稿のみ」モードでは返信を表示せず保持だけする
         // （トグル切替時に再取得なしで表示できるように）
         if (feedMode === 'home' && !feedShowReplies && isFeedReply(ev)) {
@@ -3456,7 +3482,358 @@
         var days = diff / 86400;
         return (days >= 10 ? String(Math.round(days)) : String(Math.round(days * 10) / 10)) + '日前';
       }
+      /* ---------- タイムラインキャッシュ (IndexedDB) ----------
+         フォロー中フィードの生イベント (kind 1/6/42) と、描画に必要な
+         プロフィール (kind 0) を端末内に保存し、起動時はキャッシュから
+         即座に描画してから新着分だけを取得する。DMイベントは一切保存
+         しない（このブロックが触るのはフィード受理イベントとプロフィール
+         のみ）。IndexedDB が使えない環境では全関数が無言で無効化され、
+         従来どおりリレーから全件取得する動作になる。 */
+      var CACHE_DB_NAME = 'lukestr-cache';
+      var CACHE_MAX_EVENTS = 1000;         // 保持するフィードイベントの上限
+      var CACHE_MAX_PROFILES = 500;        // 保持するプロフィールの上限
+      var CACHE_EVENT_MAX_AGE = 30 * 86400; // 30日より古いイベントは破棄
+      function cacheOpen() {
+        if (cacheDisabled) return Promise.resolve(null);
+        if (cacheDbPromise) return cacheDbPromise;
+        cacheDbPromise = new Promise(function (resolve) {
+          var req;
+          try { req = indexedDB.open(CACHE_DB_NAME, 1); }
+          catch (e) { cacheDisabled = true; resolve(null); return; }
+          req.onupgradeneeded = function () {
+            var db = req.result;
+            if (!db.objectStoreNames.contains('events')) {
+              var es = db.createObjectStore('events', { keyPath: 'id' });
+              es.createIndex('by_ts', 'created_at', { unique: false });
+            }
+            if (!db.objectStoreNames.contains('profiles')) db.createObjectStore('profiles', { keyPath: 'pk' });
+            if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+          };
+          req.onsuccess = function () { resolve(req.result); };
+          req.onerror = function () { cacheDisabled = true; resolve(null); };
+          req.onblocked = function () { cacheDisabled = true; resolve(null); };
+        });
+        return cacheDbPromise;
+      }
+      // makeRequest が IDBRequest を返せばその結果を、トランザクションを
+      // 返せば完了で true を返す。失敗はすべて null に潰す（呼び出し側は
+      // キャッシュなしとして続行する）。
+      function cacheRequest(storeNames, mode, makeRequest) {
+        return cacheOpen().then(function (db) {
+          if (!db) return null;
+          return new Promise(function (resolve) {
+            var tx;
+            try { tx = db.transaction(storeNames, mode); } catch (e) { resolve(null); return; }
+            var req;
+            try { req = makeRequest(tx); } catch (e) { resolve(null); return; }
+            if (req && typeof req === 'object' && 'onsuccess' in req) {
+              req.onsuccess = function () { resolve(req.result); };
+              req.onerror = function () { resolve(null); };
+            } else {
+              tx.oncomplete = function () { resolve(true); };
+              tx.onerror = function () { resolve(null); };
+              tx.onabort = function () { resolve(null); };
+            }
+          });
+        }).catch(function () { return null; });
+      }
+      // 設定フィンガープリント = 署名者pubkey + 読み取りリレー一覧 +
+      // フォロー中チャンネルID一覧。これが変わったらキャッシュは別物として
+      // 全消去してから使い直す。
+      function cacheFingerprintNow() {
+        var pk = (signerInfo && signerInfo.userPubkey) ? String(signerInfo.userPubkey).toLowerCase() : '';
+        var relays = relayList.slice().sort().join(',');
+        var chans = channelIds().slice().sort().join(',');
+        return pk + '|' + relays + '|' + chans;
+      }
+      function cacheEnsureFingerprint() {
+        var fp = cacheFingerprintNow();
+        if (cacheFingerprint === fp) return Promise.resolve(true);
+        return cacheOpen().then(function (db) {
+          if (!db) return false;
+          return cacheRequest(['meta'], 'readonly', function (tx) {
+            return tx.objectStore('meta').get('fingerprint');
+          }).then(function (rec) {
+            if (rec && rec.value === fp) { cacheFingerprint = fp; return true; }
+            return cacheRequest(['events', 'profiles', 'meta'], 'readwrite', function (tx) {
+              tx.objectStore('events').clear();
+              tx.objectStore('profiles').clear();
+              tx.objectStore('meta').put({ key: 'fingerprint', value: fp });
+              return tx;
+            }).then(function (r) { if (r) cacheFingerprint = fp; return !!r; });
+          });
+        }).catch(function () { return false; });
+      }
+      function cacheLoadFeedData() {
+        return cacheOpen().then(function (db) {
+          if (!db) return null;
+          var eventsP = cacheRequest(['events'], 'readonly', function (tx) { return tx.objectStore('events').getAll(); });
+          var profilesP = cacheRequest(['profiles'], 'readonly', function (tx) { return tx.objectStore('profiles').getAll(); });
+          return Promise.all([eventsP, profilesP]).then(function (res) {
+            return { events: res[0] || [], profiles: res[1] || [] };
+          });
+        }).catch(function () { return null; });
+      }
+      function clearCacheCompletely() {
+        cacheFingerprint = null;
+        cachePendingEvents = {};
+        cachePendingProfiles = {};
+        return cacheRequest(['events', 'profiles', 'meta'], 'readwrite', function (tx) {
+          tx.objectStore('events').clear();
+          tx.objectStore('profiles').clear();
+          tx.objectStore('meta').clear();
+          return tx;
+        });
+      }
+      /* ---------- キャッシュへの書き込み（デバウンス＋剪定） ---------- */
+      function queueCacheEvent(ev) {
+        if (cacheDisabled || cacheRendering) return;
+        if (!ev || !ev.id) return;
+        if (ev.kind !== 1 && ev.kind !== 6 && ev.kind !== 42) return;
+        cachePendingEvents[ev.id] = ev;
+        scheduleCacheFlush();
+      }
+      function queueCacheProfile(pk, meta) {
+        if (cacheDisabled || !pk || !meta) return;
+        cachePendingProfiles[pk] = meta;
+        scheduleCacheFlush();
+      }
+      function scheduleCacheFlush() {
+        if (cacheFlushTimer) return;
+        cacheFlushTimer = setTimeout(function () { cacheFlushTimer = null; flushCacheWrites(); }, 1500);
+      }
+      function flushCacheWrites() {
+        var evs = cachePendingEvents; cachePendingEvents = {};
+        var pfs = cachePendingProfiles; cachePendingProfiles = {};
+        var evList = Object.keys(evs).map(function (k) { return evs[k]; });
+        var pfList = Object.keys(pfs).map(function (k) { return { pk: k, meta: pfs[k], lastUsed: Date.now() }; });
+        if (!evList.length && !pfList.length) return;
+        cacheRequest(['events', 'profiles'], 'readwrite', function (tx) {
+          var es = tx.objectStore('events');
+          evList.forEach(function (ev) { try { es.put(ev); } catch (e) { /* clone不可な値は捨てる */ } });
+          var ps = tx.objectStore('profiles');
+          pfList.forEach(function (rec) { try { ps.put(rec); } catch (e) { /* ignore */ } });
+          return tx;
+        }).then(function (r) { if (r) pruneCache(); });
+      }
+      // 上限件数と保持期間で剪定し、キャッシュが際限なく育たないようにする
+      function pruneCache() {
+        var cutoff = nowSec() - CACHE_EVENT_MAX_AGE;
+        cacheRequest(['events'], 'readonly', function (tx) { return tx.objectStore('events').getAll(); }).then(function (all) {
+          if (!all || !all.length) return;
+          var sorted = all.slice().sort(function (a, b) { return b.created_at - a.created_at; });
+          var del = [];
+          sorted.forEach(function (ev, i) {
+            if (i >= CACHE_MAX_EVENTS || ev.created_at < cutoff) del.push(ev.id);
+          });
+          if (!del.length) return;
+          cacheRequest(['events'], 'readwrite', function (tx) {
+            var st = tx.objectStore('events');
+            del.forEach(function (id) { st.delete(id); });
+            return tx;
+          });
+        });
+        cacheRequest(['profiles'], 'readonly', function (tx) { return tx.objectStore('profiles').getAll(); }).then(function (all) {
+          if (!all || all.length <= CACHE_MAX_PROFILES) return;
+          var sorted = all.slice().sort(function (a, b) { return (b.lastUsed || 0) - (a.lastUsed || 0); });
+          var del = sorted.slice(CACHE_MAX_PROFILES).map(function (r) { return r.pk; });
+          cacheRequest(['profiles'], 'readwrite', function (tx) {
+            var st = tx.objectStore('profiles');
+            del.forEach(function (pk) { st.delete(pk); });
+            return tx;
+          });
+        });
+      }
+      document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') flushCacheWrites(); });
+      try { window.addEventListener('pagehide', function () { flushCacheWrites(); }); } catch (e) { /* ignore */ }
+      /* ---------- キャッシュからの先行描画 ---------- */
+      // プロフィールを先に読み込んでからイベントを流し込むので、名前と
+      // アバターが最初から表示される。メイン側は現在のフォロー一覧に
+      // 含まれる著者だけに絞る（フォロー解除した人の投稿を出さない）。
+      function renderCachedFeed(data) {
+        (data.profiles || []).forEach(function (rec) {
+          if (rec && rec.pk && rec.meta) {
+            var prev = profiles[rec.pk];
+            if (!prev || (rec.meta._ts || 0) >= (prev._ts || 0)) profiles[rec.pk] = rec.meta;
+          }
+        });
+        var authorSet = null;
+        if (feedMode === 'home') {
+          authorSet = {};
+          homeAuthors().forEach(function (pk) { authorSet[String(pk).toLowerCase()] = true; });
+        }
+        var evs = (data.events || []).slice().sort(function (a, b) { return b.created_at - a.created_at; });
+        var usedPks = {};
+        cacheRendering = true;
+        evs.forEach(function (ev) {
+          if (!ev || !ev.id) return;
+          if (ev.kind === 42) {
+            if (cacheNewestChannel === null || ev.created_at > cacheNewestChannel) cacheNewestChannel = ev.created_at;
+          } else if (ev.kind === 1 || ev.kind === 6) {
+            if (authorSet && !authorSet[String(ev.pubkey || '').toLowerCase()]) return;
+            if (cacheNewestMain === null || ev.created_at > cacheNewestMain) cacheNewestMain = ev.created_at;
+          } else return;
+          addEventToFeed(ev);
+          usedPks[ev.pubkey] = true;
+          if (ev.kind === 6) {
+            var orig = parseRepostOriginal(ev);
+            if (orig && orig.pubkey) usedPks[orig.pubkey] = true;
+          }
+        });
+        cacheRendering = false;
+        feedFromCache = feedReceived > 0;
+        if (feedFromCache) {
+          // 使ったプロフィールは lastUsed を更新しつつ、裏で最新版を取り直す
+          var pkList = Object.keys(usedPks).slice(0, 300);
+          pkList.forEach(function (pk) { if (profiles[pk]) queueCacheProfile(pk, profiles[pk]); });
+          refreshCachedProfiles(pkList);
+          if (feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中（キャッシュ）・新着を確認中…');
+        }
+      }
+      // キャッシュしたプロフィールは古い可能性があるため、表示中の著者分を
+      // 裏で取得し直して名前・アバターとキャッシュを更新する
+      function refreshCachedProfiles(pks) {
+        if (!pool || !pks.length) return;
+        var jobs = [];
+        for (var c = 0; c < pks.length; c += 50) {
+          jobs.push(queryWithTimeout({ kinds: [0], authors: pks.slice(c, c + 50) }, 9000));
+        }
+        Promise.all(jobs).then(function (results) {
+          var events = [];
+          results.forEach(function (r) { (r || []).forEach(function (ev) { events.push(ev); }); });
+          events.forEach(function (ev) {
+            try {
+              var meta = JSON.parse(ev.content || '{}');
+              var prev = profiles[ev.pubkey];
+              if (!prev || ev.created_at >= (prev._ts || 0)) {
+                meta._ts = ev.created_at;
+                meta._emoji = emojiMapFromTags(ev.tags);
+                profiles[ev.pubkey] = meta;
+                queueCacheProfile(ev.pubkey, meta);
+              }
+            } catch (e) { /* ignore malformed metadata */ }
+          });
+          pks.forEach(function (a) { updateAuthorUI(a); });
+        }).catch(function () { /* ignore */ });
+      }
+      // フォロー中フィードの開始: キャッシュを先に描画してから購読を始める。
+      // キャッシュが無い/使えない場合は従来どおり購読だけを行う。
+      function beginFeedSubscription() {
+        if (feedMode !== 'home') { subscribeFeed(null); return; }
+        var gen = feedGen;
+        var proceeded = false;
+        function proceed() {
+          if (proceeded || gen !== feedGen) return;
+          proceeded = true;
+          subscribeFeed(null);
+        }
+        // IndexedDB が応答しない環境でもフィード開始が止まらないよう、
+        // 3秒経ったらキャッシュなしで購読へ進む。
+        var guard = setTimeout(proceed, 3000);
+        cacheEnsureFingerprint().then(function (ok) {
+          if (gen !== feedGen) { clearTimeout(guard); return; }
+          if (!ok) { clearTimeout(guard); proceed(); return; }
+          return cacheLoadFeedData().then(function (data) {
+            clearTimeout(guard);
+            if (gen !== feedGen) return;
+            if (data && data.events && data.events.length) renderCachedFeed(data);
+            if (!pool) {
+              proceeded = true;
+              if (feedFromCache && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中（キャッシュ）');
+              return;
+            }
+            proceed();
+          });
+        }).catch(function () { clearTimeout(guard); proceed(); });
+      }
+      /* ---------- 差分取得（キャッシュ最新より新しい分の穴埋め） ----------
+         購読の初回バッチ（最新100件）の最古がキャッシュ最新より新しい場合、
+         その間に100件を超える新着があったことになる。until カーソルで
+         キャッシュ最新に届くまで遡って穴を埋める。カーソルはこの関数内
+         だけで管理し、期間バックフィル側のカーソルには触らない。 */
+      function noteSubEvent(ev) {
+        if (!ev) return;
+        if (ev.kind === 42) {
+          if (subOldestChannel === null || ev.created_at < subOldestChannel) subOldestChannel = ev.created_at;
+        } else if (ev.kind === 1 || ev.kind === 6) {
+          if (subOldestMain === null || ev.created_at < subOldestMain) subOldestMain = ev.created_at;
+        }
+      }
+      function setupGapFill() {
+        gapOldestMain = subOldestMain;
+        gapOldestChannel = subOldestChannel;
+        gapMainDone = !(feedFromCache && cacheNewestMain !== null && subOldestMain !== null && subOldestMain > cacheNewestMain);
+        gapChannelDone = !(feedFromCache && cacheNewestChannel !== null && subOldestChannel !== null && subOldestChannel > cacheNewestChannel);
+      }
+      function fetchGapBatchOnce() {
+        if (!pool) return Promise.resolve(false);
+        var jobs = [];
+        if (!gapMainDone && gapOldestMain !== null) {
+          var f;
+          if (feedMode === 'home') f = { kinds: [1, 6], authors: homeAuthors(), limit: PAGE_SIZE };
+          else f = { kinds: [1], limit: PAGE_SIZE };
+          f.until = gapOldestMain - 1;
+          jobs.push(queryWithTimeout(f, 12000).then(function (events) { return { which: 'main', events: events || [] }; }));
+        }
+        var chIds = (feedMode === 'home') ? channelIds() : [];
+        if (chIds.length && !gapChannelDone && gapOldestChannel !== null) {
+          var cf = { kinds: [42], limit: PAGE_SIZE };
+          cf['#e'] = chIds.slice();
+          cf.until = gapOldestChannel - 1;
+          jobs.push(queryWithTimeout(cf, 12000).then(function (events) { return { which: 'channel', events: events || [] }; }));
+        }
+        if (!jobs.length) return Promise.resolve(false);
+        return Promise.all(jobs).then(function (results) {
+          var progressed = false;
+          results.forEach(function (r) {
+            var evs = r.events;
+            if (!evs.length) {
+              if (r.which === 'main') gapMainDone = true; else gapChannelDone = true;
+              return;
+            }
+            var minTs = null;
+            evs.forEach(function (ev) { if (minTs === null || ev.created_at < minTs) minTs = ev.created_at; });
+            if (r.which === 'main') {
+              gapOldestMain = minTs;
+              if (cacheNewestMain !== null && gapOldestMain <= cacheNewestMain) gapMainDone = true;
+            } else {
+              gapOldestChannel = minTs;
+              if (cacheNewestChannel !== null && gapOldestChannel <= cacheNewestChannel) gapChannelDone = true;
+            }
+            evs.forEach(function (ev) { addEventToFeed(ev); });
+            progressed = true;
+          });
+          return progressed;
+        }).catch(function () { return false; });
+      }
+      function runGapFill(gen, done) {
+        if (gen !== feedGen) return;
+        if ((gapMainDone && gapChannelDone) || !pool) { done(); return; }
+        feedBackfilling = true;
+        $('btnMore').disabled = true;
+        setMsg($('feedStatus'), '新着の投稿を取得中…');
+        var batches = 0;
+        function step() {
+          if (gen !== feedGen) return;
+          if ((gapMainDone && gapChannelDone) || batches >= MAX_AUTO_BATCHES) {
+            feedBackfilling = false;
+            done();
+            return;
+          }
+          fetchGapBatchOnce().then(function (progressed) {
+            if (gen !== feedGen) return;
+            batches++;
+            if (!progressed) { feedBackfilling = false; done(); return; }
+            step();
+          });
+        }
+        step();
+      }
+
       /* ---------- フォロー中フィードの自動遡り ---------- */
+      // 期間到達の判定専用のカーソル最古（フィルタ別の取得カーソルの最小値）。
+      // 取得した生イベントのラッパー created_at で前進する。ステータスの
+      // 「○日前まで」表示には使わない（そちらは feedDisplayOldest）。
       function currentFeedOldest() {
         var vals = [];
         if (feedOldestMain !== null) vals.push(feedOldestMain);
@@ -3480,7 +3857,7 @@
         return !chIds.length || feedChannelExhausted;
       }
       function updateFeedProgressStatus() {
-        var oldest = currentFeedOldest();
+        var oldest = feedDisplayOldest;
         var ago = oldest ? agoText(oldest) : '';
         setMsg($('feedStatus'), feedReceived + ' 件取得' + (ago ? '・' + ago + 'まで' : '') + '読み込み中…');
       }
@@ -3512,7 +3889,9 @@
           }
           $('btnMore').disabled = true;
         } else {
-          var oldest = currentFeedOldest();
+          // 「○日前まで」は表示用最古（受理イベントのラッパー時刻）で数える。
+          // 期間到達の判定に使うカーソル（currentFeedOldest）とは分けてある。
+          var oldest = feedDisplayOldest;
           var suffix = feedAllExhausted() ? '（これ以上古い投稿はありません）' : (oldest ? '（' + agoText(oldest) + 'まで）' : '');
           setMsg($('feedStatus'), feedCount + ' 件を表示中' + suffix);
           $('btnMore').disabled = feedAllExhausted();
@@ -3624,6 +4003,9 @@
         if (feedSub) { try { feedSub.close(); } catch (e) {} feedSub = null; }
         if (feedChannelSub) { try { feedChannelSub.close(); } catch (e) {} feedChannelSub = null; }
         if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
+        subOldestMain = null;
+        subOldestChannel = null;
+        var myGen = feedGen;
         var filter;
         if (feedMode === 'home') {
           filter = { kinds: [1, 6], authors: homeAuthors(), limit: PAGE_SIZE };
@@ -3651,9 +4033,15 @@
           if (finished) return;
           finished = true;
           if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
-          // 初回読み込み（until指定なし）が終わったら、そのまま自動遡りへ。
+          // 初回読み込み（until指定なし）が終わったら、まずキャッシュとの
+          // 差分（ギャップ）を埋めてから自動遡りへ。キャッシュが無い場合は
+          // 差分取得は即座に終わり、従来どおり自動遡りだけが走る。
           // 購読自体は閉じず、新しい投稿は引き続きライブで届く。
-          if (!untilTs) { runFeedAutoBackfill(feedGen); return; }
+          if (!untilTs) {
+            setupGapFill();
+            runGapFill(myGen, function () { runFeedAutoBackfill(myGen); });
+            return;
+          }
           finalizeFeedLoad();
         }
         // nostr-tools 2.17.2: subscribeMany(relays, filter, params) takes a
@@ -3662,6 +4050,7 @@
         // EOSE with zero events, and the timeline stays empty.
         feedSub = pool.subscribeMany(relayList, filter, {
           onevent: function (ev) {
+            noteSubEvent(ev);
             addEventToFeed(ev);
             if (feedBackfilling) updateFeedProgressStatus();
             else if (!feedManualLoading && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中');
@@ -3672,6 +4061,7 @@
         if (channelFilter) {
           feedChannelSub = pool.subscribeMany(relayList, channelFilter, {
             onevent: function (ev) {
+              noteSubEvent(ev);
               addEventToFeed(ev);
               if (feedBackfilling) updateFeedProgressStatus();
               else if (!feedManualLoading && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中');
@@ -3687,7 +4077,7 @@
           var jobs = [pool.querySync(relayList, filter).catch(function () { return []; })];
           if (channelFilter) jobs.push(pool.querySync(relayList, channelFilter).catch(function () { return []; }));
           Promise.all(jobs).then(function (results) {
-            results.forEach(function (events) { (events || []).forEach(function (ev) { addEventToFeed(ev); }); });
+            results.forEach(function (events) { (events || []).forEach(function (ev) { noteSubEvent(ev); addEventToFeed(ev); }); });
             finish();
           }).catch(function () { finish(); });
         }, 10000);
@@ -3707,6 +4097,16 @@
         feedIds = new Set();
         feedCount = 0;
         oldestTs = null;
+        feedDisplayOldest = null;
+        feedFromCache = false;
+        cacheNewestMain = null;
+        cacheNewestChannel = null;
+        subOldestMain = null;
+        subOldestChannel = null;
+        gapOldestMain = null;
+        gapOldestChannel = null;
+        gapMainDone = true;
+        gapChannelDone = true;
         feedHidden = [];
         feedReceived = 0;
         $('feed').textContent = '';
@@ -3731,7 +4131,7 @@
               if (channels.length) {
                 // Still show channel messages even without a follow list
                 setMsg($('feedStatus'), 'フォローリストは見つかりませんでしたが、チャンネルの投稿を表示します。');
-                subscribeFeed(null);
+                beginFeedSubscription();
                 return;
               }
               setMsg($('feedStatus'), 'フォローリストが見つかりませんでした。設定したリレーにあなたのフォローリスト（kind 3）が保存されていない可能性があります。「設定」画面でリレー設定を確認するか、「ユニバース」タブで全体の投稿をご覧ください。');
@@ -3745,13 +4145,13 @@
               return;
             }
             if (followListStatus === 'error') {
-              if (channels.length) { setMsg($('feedStatus'), '読み込み中…'); subscribeFeed(null); return; }
+              if (channels.length) { setMsg($('feedStatus'), '読み込み中…'); beginFeedSubscription(); return; }
               setMsg($('feedStatus'), 'フォローリストの読み込みに失敗しました。リレーの接続を確認して、更新ボタンで再試行してください。');
               $('btnMore').disabled = true;
               return;
             }
             setMsg($('feedStatus'), '読み込み中…');
-            subscribeFeed(null);
+            beginFeedSubscription();
           });
           return;
         }
@@ -5272,6 +5672,7 @@
         setMsg($('signerMsg'), '');
         toast('署名機との接続情報を消しました');
         dmConvs = {}; dmLoaded = false; dmCurrentPk = null; notifItems = []; notifLoadedFor = null;
+        clearCacheCompletely();
         updateNotifBadge();
         feedMode = 'home';
         startFeed();
