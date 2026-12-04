@@ -342,6 +342,24 @@
       .attach-btn { display: inline-flex; align-items: center; gap: 6px; }
       .attach-btn svg { width: 20px; height: 20px; }
       .profile-zap-btn { margin-top: 10px; }
+      /* profile follow / follows-you */
+      .profile-rel-row { margin-top: 7px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+      .follows-you-chip {
+        display: inline-flex; align-items: center; gap: 4px;
+        font-size: calc(12px * var(--text-scale)); font-weight: 700; line-height: 1.4;
+        color: var(--accent); background: var(--accent-soft);
+        border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; white-space: nowrap;
+      }
+      .profile-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+      .profile-actions .profile-zap-btn { margin-top: 0; }
+      .profile-actions .btn { flex: 0 1 auto; }
+      .profile-follow-btn { min-width: 8.5em; }
+      .profile-follow-confirm {
+        margin-top: 10px; border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--warn-ink);
+        border-radius: 12px; padding: 12px;
+      }
+      .profile-follow-confirm p { margin: 0; font-size: calc(14px * var(--text-scale)); font-weight: 700; overflow-wrap: anywhere; }
+      .profile-follow-confirm .btn-row { margin-top: 10px; }
       
       .empty-note { color: var(--muted); text-align: center; padding: 26px 0 18px; }
 
@@ -766,7 +784,7 @@
               <p class="small">
                 このページが接続用URI（nostrconnect://…）を発行します。
                 URIをコピーしてClaveに渡し、Clave側で承認してください。
-                許可する操作は「投稿・返信・リポスト・いいね・Zapリクエスト・画像アップロード認証・DMシールの署名・チャンネル返信の署名（kind 1 / 6 / 7 / 13 / 42 / 9734 / 24242）」「NIP-44 / NIP-04 の暗号化・復号」と「公開鍵の取得」だけです。DMやチャンネル返信を使う場合はこれらの許可が必要です。
+                許可する操作は「投稿・返信・リポスト・いいね・フォローの変更・Zapリクエスト・画像アップロード認証・DMシールの署名・チャンネル返信の署名（kind 1 / 3 / 6 / 7 / 13 / 42 / 9734 / 24242）」「NIP-44 / NIP-04 の暗号化・復号」と「公開鍵の取得」だけです。DMやチャンネル返信、フォローの変更を使う場合はこれらの許可が必要です。
               </p>
               <div class="btn-row">
                 <button class="btn" id="btnGenUri" type="button">接続用URIを発行する</button>
@@ -1099,6 +1117,14 @@
       var tabBeforeProfile = 'search';
       var timelineScrollY = 0;
       var lastProfilePk = null;
+      /* プロフィールのフォロー関係: 表示中プロフィールの最新 kind 3 を
+         1回の表示につき1回だけ取得して、フォロー数・リレーfallback・
+         「フォローされています」判定で共有する。 */
+      var profileKind3Promises = {}; // pubkey -> Promise<event|null>
+      var profileFollowsYou = null;  // true | false | null(不明) — 表示中プロフィール用
+      var profileFollowsYouFor = null;
+      var profileFollowBusy = false; // 自分の kind 3 を署名・公開中
+      var profileUnfollowConfirmFor = null; // フォロー解除の確認を表示中の pubkey
       var SEARCH_RELAY = 'wss://relay.nostr.band';
       var LS_NOTIF_SEEN = 'nostrclient.notifSeen.v1';
       var dmConvs = {};        // counterparty pk -> [{id, fromMe, text, ts}] MEMORY ONLY
@@ -4627,6 +4653,16 @@
           nm.textContent = subText(pk);
         }
         nameBox.appendChild(disp); nameBox.appendChild(nm);
+        var relRow = document.createElement('div');
+        relRow.className = 'profile-rel-row';
+        relRow.id = 'profileRelRow';
+        var fyChip = document.createElement('span');
+        fyChip.className = 'follows-you-chip';
+        fyChip.id = 'profileFollowsYou';
+        fyChip.textContent = 'フォローされています';
+        fyChip.hidden = !(profileFollowsYou === true && profileFollowsYouFor === pk);
+        relRow.appendChild(fyChip);
+        nameBox.appendChild(relRow);
         head.appendChild(av); head.appendChild(nameBox);
         body.appendChild(head);
 
@@ -4712,17 +4748,57 @@
         npubWrap.appendChild(npubSpan); npubWrap.appendChild(copyBtn);
         rows.appendChild(profileRow('公開鍵', npubWrap));
         body.appendChild(rows);
+        var actions = document.createElement('div');
+        actions.className = 'profile-actions';
+        actions.id = 'profileActions';
+        // Follow / following button (other users only; hidden without signer or on own profile)
+        var followBtn = document.createElement('button');
+        followBtn.type = 'button';
+        followBtn.id = 'profileFollowBtn';
+        followBtn.className = 'btn profile-follow-btn';
+        followBtn.hidden = true;
+        (function (pubk) { followBtn.addEventListener('click', function () { onProfileFollowTap(pubk); }); })(pk);
+        actions.appendChild(followBtn);
         var msgBtn = document.createElement('button');
         msgBtn.type = 'button'; msgBtn.className = 'btn ghost profile-zap-btn'; msgBtn.textContent = '✉ メッセージを送る';
         msgBtn.addEventListener('click', function () { openConversationWith(pk); });
-        body.appendChild(msgBtn);
+        actions.appendChild(msgBtn);
         // Profile zap (user tip, no 'e' tag)
+        var pzBtn = null;
         if (meta && (meta.lud16 || meta.lud06)) {
-          var pzBtn = document.createElement('button');
+          pzBtn = document.createElement('button');
           pzBtn.type='button'; pzBtn.className='btn profile-zap-btn'; pzBtn.appendChild(document.createTextNode('⚡ ')); appendTextWithEmoji(pzBtn, profileName(pk), profileEmojiMap(pk)); pzBtn.appendChild(document.createTextNode(' さんに Zap'));
           pzBtn.title='Zap'; pzBtn.setAttribute('aria-label','Zap');
           (function(panelEl, pubk){ pzBtn.addEventListener('click', function(){ handleZapTap(panelEl, {pubkey: pubk, id: null}, pzBtn); }); })(profileZapPanel, pk);
-          body.appendChild(pzBtn);
+          actions.appendChild(pzBtn);
+        }
+        body.appendChild(actions);
+        // Unfollow confirmation (in-page UI; the native dialog is unavailable in the app shell)
+        var confirmBox = document.createElement('div');
+        confirmBox.className = 'profile-follow-confirm';
+        confirmBox.id = 'profileFollowConfirm';
+        confirmBox.hidden = profileUnfollowConfirmFor !== pk;
+        var confirmText = document.createElement('p');
+        confirmText.id = 'profileFollowConfirmText';
+        confirmText.textContent = profileName(pk) + ' さんのフォローを外しますか？';
+        confirmBox.appendChild(confirmText);
+        var confirmRow = document.createElement('div');
+        confirmRow.className = 'btn-row';
+        var confirmYes = document.createElement('button');
+        confirmYes.type = 'button'; confirmYes.className = 'btn danger'; confirmYes.textContent = 'フォローを外す';
+        (function (pubk) { confirmYes.addEventListener('click', function () { profileUnfollowConfirmFor = null; var cb = $('profileFollowConfirm'); if (cb) cb.hidden = true; performFollowChange(pubk, false); }); })(pk);
+        var confirmNo = document.createElement('button');
+        confirmNo.type = 'button'; confirmNo.className = 'btn plain'; confirmNo.textContent = 'キャンセル';
+        confirmNo.addEventListener('click', function () { profileUnfollowConfirmFor = null; var cb = $('profileFollowConfirm'); if (cb) cb.hidden = true; });
+        confirmRow.appendChild(confirmYes); confirmRow.appendChild(confirmNo);
+        confirmBox.appendChild(confirmRow);
+        body.appendChild(confirmBox);
+        var followMsg = document.createElement('p');
+        followMsg.className = 'msg';
+        followMsg.id = 'profileFollowMsg';
+        followMsg.setAttribute('role', 'status');
+        body.appendChild(followMsg);
+        if (meta && (meta.lud16 || meta.lud06)) {
           body.appendChild(profileZapPanel);
         } else if (meta) {
           var noZap = document.createElement('p');
@@ -4732,12 +4808,220 @@
         } else {
           body.appendChild(profileZapPanel);
         }
+        updateProfileFollowUI();
+      }
+      /* ---------- profile follow relationship ---------- */
+      /* Fetch the latest kind 3 for pk once per profile view and share the
+         promise: follow count, the relay-list fallback and the
+         "フォローされています" check all read the same event. */
+      function fetchLatestKind3(pk) {
+        var key = String(pk || '').toLowerCase();
+        if (profileKind3Promises[key]) return profileKind3Promises[key];
+        var p = queryWithTimeout({ kinds: [3], authors: [pk] }, 9000).then(function (events) {
+          var best = null;
+          (events || []).forEach(function (ev) { if (!best || ev.created_at > best.created_at) best = ev; });
+          return best;
+        }).catch(function () { return null; });
+        profileKind3Promises[key] = p;
+        return p;
+      }
+      /* Fresh fetch (no shared cache) — used at follow/unfollow action time
+         so the new kind 3 is built on the newest list even if another
+         client changed it after this profile was opened. */
+      function fetchLatestKind3Fresh(pk) {
+        return queryWithTimeout({ kinds: [3], authors: [pk] }, 12000).then(function (events) {
+          var best = null;
+          (events || []).forEach(function (ev) { if (!best || ev.created_at > best.created_at) best = ev; });
+          return best;
+        });
+      }
+      function kind3PTags(ev) {
+        var out = [];
+        if (!ev) return out;
+        (ev.tags || []).forEach(function (t) {
+          if (t[0] === 'p' && t[1] && /^[0-9a-f]{64}$/i.test(t[1])) {
+            var v = String(t[1]).toLowerCase();
+            if (out.indexOf(v) === -1) out.push(v);
+          }
+        });
+        return out;
+      }
+      function isOwnProfile(pk) {
+        var me = (signerInfo && signerInfo.userPubkey) ? String(signerInfo.userPubkey).toLowerCase() : null;
+        return !!me && !!pk && me === String(pk).toLowerCase();
+      }
+      function followErrHint(e) {
+        var t = errText(e);
+        if (/sign_event|permission|not authorized|unauthorized|拒否|許可/i.test(t)) {
+          return t + '（kind 3 の署名が既存のペアリングで許可されていない可能性があります。その場合は「設定」でペアリングをやり直してください。新しいペアリングには sign_event:3 が含まれます）';
+        }
+        return t;
+      }
+      function updateProfileFollowUI() {
+        var btn = $('profileFollowBtn');
+        var chip = $('profileFollowsYou');
+        var pk = lastProfilePk;
+        if (chip) {
+          chip.hidden = !(pk && profileFollowsYou === true && profileFollowsYouFor === pk && !isOwnProfile(pk));
+        }
+        if (!btn) return;
+        // Never on my own profile; hidden while the signer is not connected.
+        if (!pk || !signer || !signerInfo || !signerInfo.userPubkey || isOwnProfile(pk)) {
+          btn.hidden = true;
+          return;
+        }
+        btn.hidden = false;
+        if (profileFollowBusy) {
+          btn.disabled = true;
+          btn.className = 'btn plain profile-follow-btn';
+          btn.textContent = '処理中…';
+          return;
+        }
+        if (followListStatus === 'loading' || followListStatus === '') {
+          btn.disabled = true;
+          btn.className = 'btn plain profile-follow-btn';
+          btn.textContent = '読み込み中…';
+          return;
+        }
+        if (followListStatus === 'error') {
+          btn.disabled = true;
+          btn.className = 'btn plain profile-follow-btn';
+          btn.textContent = '取得できませんでした';
+          btn.title = 'フォローリスト（kind 3）を取得できなかったため、フォロー状態を表示できません';
+          return;
+        }
+        // 'found' or 'notfound' (empty list): state is known.
+        btn.title = '';
+        var target = String(pk).toLowerCase();
+        var following = (followList || []).some(function (v) { return String(v).toLowerCase() === target; });
+        btn.disabled = false;
+        if (following) {
+          btn.className = 'btn plain profile-follow-btn';
+          btn.textContent = 'フォロー中';
+        } else {
+          btn.className = 'btn profile-follow-btn';
+          btn.textContent = 'フォローする';
+        }
+      }
+      function loadProfileRelationship(pk) {
+        var target = String(pk).toLowerCase();
+        // "Follows you": reuse the profile owner's latest kind 3 (shared
+        // with the follow-count / relay fallback fetches). Unknown (no
+        // kind 3, fetch failure, signed out, own profile) shows nothing —
+        // never render an unknown state as a negative claim.
+        if (profileFollowsYouFor !== pk) { profileFollowsYou = null; profileFollowsYouFor = pk; }
+        updateProfileFollowUI();
+        var me = (signerInfo && signerInfo.userPubkey) ? String(signerInfo.userPubkey).toLowerCase() : null;
+        if (me && me !== target) {
+          fetchLatestKind3(pk).then(function (ev) {
+            if (lastProfilePk !== pk) return;
+            if (!ev) { profileFollowsYou = null; }
+            else profileFollowsYou = kind3PTags(ev).indexOf(me) !== -1 ? true : false;
+            profileFollowsYouFor = pk;
+            updateProfileFollowUI();
+          });
+          // My follow state for the button.
+          fetchFollowList(signerInfo.userPubkey).then(function () {
+            if (lastProfilePk !== pk) return;
+            updateProfileFollowUI();
+          });
+          updateProfileFollowUI();
+        } else {
+          updateProfileFollowUI();
+        }
+      }
+      function onProfileFollowTap(pk) {
+        if (profileFollowBusy) return;
+        if (!signer || !signerInfo || !signerInfo.userPubkey) return;
+        if (isOwnProfile(pk)) return;
+        var msg = $('profileFollowMsg');
+        if (msg) setMsg(msg, '');
+        var target = String(pk).toLowerCase();
+        var following = (followList || []).some(function (v) { return String(v).toLowerCase() === target; });
+        if (following) {
+          // Ask first (in-page confirm), then unfollow.
+          profileUnfollowConfirmFor = pk;
+          var cb = $('profileFollowConfirm');
+          if (cb) {
+            var ct = $('profileFollowConfirmText');
+            if (ct) ct.textContent = profileName(pk) + ' さんのフォローを外しますか？';
+            cb.hidden = false;
+            cb.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+          return;
+        }
+        performFollowChange(pk, true);
+      }
+      function performFollowChange(pk, shouldFollow) {
+        var me = (signerInfo && signerInfo.userPubkey) ? signerInfo.userPubkey : null;
+        if (!signer || !me || profileFollowBusy) return;
+        var target = String(pk).toLowerCase();
+        var msg = $('profileFollowMsg');
+        profileFollowBusy = true;
+        profileUnfollowConfirmFor = null;
+        updateProfileFollowUI();
+        if (msg) spinnerMsg(msg, shouldFollow ? 'フォローを送信しています… Claveで承認してください。' : 'フォロー解除を送信しています… Claveで承認してください。');
+        fetchLatestKind3Fresh(me).then(function (latest) {
+          var baseContent = latest ? (latest.content || '') : '';
+          var baseTags = latest ? (latest.tags || []) : [];
+          // Deep-copy tags; preserve content exactly, preserve every
+          // non-p tag, and add/remove only the target's p tag.
+          var newTags = [];
+          baseTags.forEach(function (t) {
+            if (!Array.isArray(t)) return;
+            if (t[0] === 'p' && t[1] && String(t[1]).toLowerCase() === target) return; // handled below
+            newTags.push(t.slice());
+          });
+          if (shouldFollow) newTags.push(['p', target]);
+          // If the fresh list already matches the intent, still publish
+          // only when something actually changes; otherwise sync local
+          // state and finish without a redundant event.
+          var before = kind3PTags(latest).sort().join(',');
+          var afterList = [];
+          newTags.forEach(function (t) { if (t[0] === 'p' && t[1]) { var v = String(t[1]).toLowerCase(); if (afterList.indexOf(v) === -1) afterList.push(v); } });
+          var after = afterList.slice().sort().join(',');
+          if (before === after) {
+            followList = afterList.slice();
+            followListFor = me;
+            followListStatus = latest ? 'found' : 'notfound';
+            return null;
+          }
+          return signAndPublish({ kind: 3, created_at: nowSec(), tags: newTags, content: baseContent }).then(function () {
+            followList = afterList.slice();
+            followListFor = me;
+            followListStatus = 'found';
+            // My own cached kind 3 for this view is now stale; drop it so
+            // a later profile view refetches.
+            delete profileKind3Promises[String(me).toLowerCase()];
+            return true;
+          });
+        }).then(function (published) {
+          profileFollowBusy = false;
+          if (msg) setMsg(msg, '');
+          updateProfileFollowUI();
+          toast(shouldFollow ? 'フォローしました' : 'フォローを外しました');
+        }).catch(function (e) {
+          profileFollowBusy = false;
+          updateProfileFollowUI();
+          var detail = followErrHint(e);
+          if (msg) setMsg(msg, (shouldFollow ? 'フォローに失敗しました：' : 'フォロー解除に失敗しました：') + detail, 'err');
+          toast((shouldFollow ? 'フォローに失敗しました：' : 'フォロー解除に失敗しました：') + errText(e));
+        });
       }
       function loadProfileView(pk) {
+        // Fresh relationship state per view; the kind 3 cache is per-view
+        // so counts / relays / follows-you share one fetch.
+        profileKind3Promises = {};
+        profileFollowsYou = null;
+        profileFollowsYouFor = pk;
+        profileUnfollowConfirmFor = null;
+        profileFollowBusy = false;
         renderProfileCard(pk, profiles[pk] || null);
+        loadProfileRelationship(pk);
         fetchProfileDirect(pk).then(function (meta) {
           if (lastProfilePk !== pk) return;
           renderProfileCard(pk, meta);
+          loadProfileRelationship(pk);
           loadProfileFollowCount(pk);
           loadProfileFollowerCount(pk);
           loadProfileRelays(pk);
@@ -4806,10 +5090,9 @@
             applyProfileRelays(pk, relays, 'NIP-65');
             return;
           }
-          // Fallback: relay JSON in kind 3 content
-          queryWithTimeout({ kinds: [3], authors: [pk] }, 9000).then(function (evs) {
-            var b3 = null;
-            (evs || []).forEach(function (ev) { if (!b3 || ev.created_at > b3.created_at) b3 = ev; });
+          // Fallback: relay JSON in kind 3 content (shared fetch — the
+          // same event also drives the follow count and follows-you check)
+          fetchLatestKind3(pk).then(function (b3) {
             var relays = [];
             if (b3 && b3.content) {
               try {
@@ -4846,12 +5129,10 @@
         }
       }
       function loadProfileFollowCount(pk) {
-        queryWithTimeout({ kinds: [3], authors: [pk] }, 9000).then(function (events) {
+        fetchLatestKind3(pk).then(function (best) {
           if (lastProfilePk !== pk) return;
           var el = $('profileFollowCount');
           if (!el) return;
-          var best = null;
-          (events || []).forEach(function (ev) { if (!best || ev.created_at > best.created_at) best = ev; });
           if (!best) { el.textContent = '不明'; return; }
           var count = 0;
           (best.tags || []).forEach(function (t) { if (t[0] === 'p') count++; });
@@ -5722,6 +6003,11 @@
           b.disabled = !connected;
           b.title = connected ? label : label + '（署名機が未接続のため使えません）';
         });
+        // Keep an open profile's follow button in sync with signer state.
+        if (typeof updateProfileFollowUI === 'function' && $('profileFollowBtn')) {
+          if (connected && lastProfilePk) loadProfileRelationship(lastProfilePk);
+          else updateProfileFollowUI();
+        }
       }
       function switchToHomeFeed() {
         if (!signer || !signerInfo || !signerInfo.userPubkey) return;
@@ -5827,7 +6113,7 @@
           clientPubkey: clientPubkey,
           relays: relays,
           secret: secret,
-          perms: ['sign_event:1', 'sign_event:6', 'sign_event:7', 'sign_event:13', 'sign_event:42', 'sign_event:9734', 'sign_event:24242', 'nip44_encrypt', 'nip44_decrypt', 'nip04_encrypt', 'nip04_decrypt', 'get_public_key'],
+          perms: ['sign_event:1', 'sign_event:3', 'sign_event:6', 'sign_event:7', 'sign_event:13', 'sign_event:42', 'sign_event:9734', 'sign_event:24242', 'nip44_encrypt', 'nip44_decrypt', 'nip04_encrypt', 'nip04_decrypt', 'get_public_key'],
           name: 'Nostrクライアント'
         });
         $('ncBox').hidden = false;
