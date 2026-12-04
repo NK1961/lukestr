@@ -265,6 +265,22 @@
       .note-time { color: var(--muted); font-size: calc(12px * var(--text-scale)); flex: none; }
       .note-body { margin: 8px 0 4px; font-size: calc(15px * var(--text-scale)); line-height: 1.7; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
       .note-body a { color: var(--accent); word-break: break-all; }
+      /* long posts (list views only): text block clamped, images stay outside the clamp */
+      .note-text-wrap { position: relative; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
+      .note-text-wrap.is-collapsed { max-height: calc(260px * var(--text-scale)); overflow: hidden; }
+      .note-text-wrap.is-collapsed::after {
+        content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4.2em;
+        background: linear-gradient(to bottom, transparent, var(--surface));
+        pointer-events: none;
+      }
+      .note-expand-btn {
+        display: inline-flex; align-items: center; justify-content: center;
+        margin-top: 6px; padding: 6px 14px; min-height: 36px;
+        border: 1px solid var(--line); border-radius: 999px;
+        background: var(--surface); color: var(--accent);
+        font-size: calc(13px * var(--text-scale)); font-weight: 700; cursor: pointer;
+      }
+      .note-expand-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
       /* custom emoji (NIP-30): inline image replacing :shortcode: */
       .custom-emoji { height: 1.2em; width: auto; max-width: 3em; vertical-align: -0.2em; display: inline-block; object-fit: contain; }
       .ref-chip {
@@ -1176,6 +1192,7 @@
       var universeLoadStartedAt = 0;
       var universePeriodUsed = 0;    // 読み込み済みユニバースが使った期間（延長時の再開判定用）
       var cwRevealed = {}; // NIP-36: 表示済みにしたイベントid（メモリ内のみ・保存しない）
+      var longExpanded = {}; // 長文投稿を展開したイベントid（メモリ内のみ・保存しない）
       var profiles = {};        // pubkey -> {name, display_name, picture, about, nip05, ...}
       var profileRequested = {};
       var pendingAuthors = {};
@@ -3339,7 +3356,19 @@
       }
 
       /* ---------- note building ---------- */
-      function buildInnerNote(ev) {
+      /* Long-post collapse (list views only): raw content over 500 chars
+         (Unicode code points) or over 12 line breaks is clamped.
+         Thread view passes {fullText:true} and is never collapsed;
+         quote cards use buildQuotedCard and are already compact. */
+      function isLongNoteContent(text) {
+        var s = String(text == null ? '' : text);
+        if (Array.from(s).length > 500) return true;
+        var breaks = 0;
+        for (var i = 0; i < s.length; i++) { if (s.charAt(i) === '\n') breaks++; }
+        return breaks > 12;
+      }
+      function buildInnerNote(ev, opts) {
+        var fullText = !!(opts && opts.fullText);
         var wrap = document.createElement('div');
         var isChannel = ev.kind === 42;
         if (isChannel) {
@@ -3350,11 +3379,46 @@
         var body = document.createElement('div');
         body.className = isChannel ? 'note-body' : 'note-body clickable';
         if (!isChannel) body.title = 'タップでスレッドを表示';
-        renderContent(body, ev.content || '', ev);
+        var rawContent = ev.content || '';
+        if (!fullText && isLongNoteContent(rawContent)) {
+          var textWrap = document.createElement('div');
+          textWrap.className = 'note-text-wrap';
+          renderContent(textWrap, rawContent, ev);
+          var expanded = !!(ev.id && longExpanded[ev.id]);
+          if (!expanded) textWrap.classList.add('is-collapsed');
+          body.appendChild(textWrap);
+          var expandBtn = document.createElement('button');
+          expandBtn.type = 'button';
+          expandBtn.className = 'note-expand-btn';
+          expandBtn.textContent = expanded ? '閉じる' : '続きを読む';
+          expandBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+          (function (tw, btn) {
+            btn.addEventListener('click', function (e) {
+              e.stopPropagation();
+              e.preventDefault();
+              var nowExpanded = !longExpanded[ev.id];
+              if (nowExpanded) longExpanded[ev.id] = true; else delete longExpanded[ev.id];
+              tw.classList.toggle('is-collapsed', !nowExpanded);
+              btn.textContent = nowExpanded ? '閉じる' : '続きを読む';
+              btn.setAttribute('aria-expanded', nowExpanded ? 'true' : 'false');
+            });
+          })(textWrap, expandBtn);
+          body.appendChild(expandBtn);
+          /* Images / CW gate are rendered by renderContent inside textWrap;
+             move them out so the clamp applies to the text block only. */
+          var mediaNodes = [];
+          Array.prototype.slice.call(textWrap.children).forEach(function (node) {
+            if (node.classList && (node.classList.contains('note-images') || node.classList.contains('cw-gate'))) mediaNodes.push(node);
+          });
+          mediaNodes.forEach(function (node) { body.appendChild(node); });
+        } else {
+          renderContent(body, rawContent, ev);
+        }
         if (!isChannel) body.addEventListener('click', function (e) {
           if (threadNavDisabled) return;
           var t = e.target;
           if (t && (t.tagName === 'A' || (t.classList && t.classList.contains('ref-chip')))) return;
+          if (t && t.classList && t.classList.contains('note-expand-btn')) return;
           openThread(ev);
         });
         wrap.appendChild(body);
@@ -3380,7 +3444,7 @@
         }
         return null;
       }
-      function buildRepostCard(ev) {
+      function buildRepostCard(ev, opts) {
         var card = document.createElement('article');
         card.className = 'note repost-card';
         card.dataset.pubkey = ev.pubkey;
@@ -3406,7 +3470,7 @@
           eventCache[original.id] = original;
           var box = document.createElement('div');
           box.className = 'repost-original';
-          box.appendChild(buildInnerNote(original));
+          box.appendChild(buildInnerNote(original, opts));
           card.appendChild(box);
           queueProfile(original.pubkey);
         } else {
@@ -3421,7 +3485,7 @@
               if (orig) {
                 var box2 = document.createElement('div');
                 box2.className = 'repost-original';
-                box2.appendChild(buildInnerNote(orig));
+                box2.appendChild(buildInnerNote(orig, opts));
                 placeholder.parentNode.replaceChild(box2, placeholder);
               } else {
                 placeholder.textContent = '元の投稿を読み込めませんでした。リレーに元の投稿が見つかりません。';
@@ -3435,14 +3499,14 @@
         }
         return card;
       }
-      function buildNoteCard(ev) {
-        if (ev.kind === 6) return buildRepostCard(ev);
+      function buildNoteCard(ev, opts) {
+        if (ev.kind === 6) return buildRepostCard(ev, opts);
         var card = document.createElement('article');
         card.className = 'note';
         card.dataset.pubkey = ev.pubkey;
         card.dataset.id = ev.id;
         card.dataset.ts = ev.created_at;
-        card.appendChild(buildInnerNote(ev));
+        card.appendChild(buildInnerNote(ev, opts));
         return card;
       }
       function insertFeedCard(ev) {
@@ -4346,13 +4410,13 @@
             chain.forEach(function (anc) {
               var w = document.createElement('div');
               w.className = 'thread-ancestor';
-              w.appendChild(buildNoteCard(anc));
+              w.appendChild(buildNoteCard(anc, { fullText: true }));
               chainBox.appendChild(w);
               queueEngagementForEvent(anc);
             });
             var mainWrap = document.createElement('div');
             mainWrap.className = 'thread-main-wrap';
-            mainWrap.appendChild(buildInnerNote(mainEv));
+            mainWrap.appendChild(buildInnerNote(mainEv, { fullText: true }));
             mainBox.appendChild(mainWrap);
             queueEngagementForEvent(mainEv);
             threadNavDisabled = false;
@@ -4384,7 +4448,7 @@
           }
           direct.forEach(function (ev) {
             eventCache[ev.id] = ev;
-            repBox.appendChild(buildNoteCard(ev));
+            repBox.appendChild(buildNoteCard(ev, { fullText: true }));
             queueProfile(ev.pubkey);
             queueEngagementForEvent(ev);
           });
