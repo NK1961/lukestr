@@ -342,6 +342,11 @@
         border-radius: 999px; padding: 4px 14px; cursor: pointer; min-height: 36px; font-size: 13.5px;
       }
       .zap-amt[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+      /* instant zap: progress + success feedback on the tapped button itself */
+      .zap-busy { opacity: .75; cursor: progress; }
+      .zap-spin { width: 13px; height: 13px; margin-right: 0; border-width: 2px; flex: none; }
+      .zap-flash { border-color: var(--ok) !important; color: var(--ok) !important; }
+      .zap-check { font-weight: 700; color: var(--ok); flex: none; }
       .invoice-box {
         word-break: break-all; background: var(--surface-2); border-radius: 10px;
         padding: 10px 12px; font-family: var(--mono); font-size: 12px; margin: 8px 0; line-height: 1.5;
@@ -807,6 +812,17 @@
             </div>
             <p class="msg" id="nwcMsg2" role="status"></p>
           </div>
+          <div class="setting-select">
+            <label class="field-label" for="zapDefaultAmountInput" style="margin-top:0;">デフォルトZap額（sats）</label>
+            <input type="number" id="zapDefaultAmountInput" min="1" step="1" inputmode="numeric" value="21" autocomplete="off" aria-describedby="zapSettingsHelp" />
+            <label class="field-label" for="zapModeSelect">Zapボタンの動作</label>
+            <select class="history-select" id="zapModeSelect" aria-describedby="zapSettingsHelp">
+              <option value="sheet" selected>金額画面を開く</option>
+              <option value="instant">デフォルト額で即Zap</option>
+            </select>
+            <p class="small muted" id="zapSettingsHelp">「金額画面を開く」では、Zap画面にデフォルト額が入力された状態で開きます。「デフォルト額で即Zap」では、Zapボタンを押すと確認なしにデフォルト額をコメントなしで送信します。即ZapはNWCウォレット接続時のみ有効で、未接続の場合や金額が未設定の場合は金額画面が開きます。失敗したときは理由を表示し、金額画面が開くので手動で再送できます。</p>
+            <p class="msg" id="zapSettingsMsg" role="status"></p>
+          </div>
         </section>
 
         <section class="card">
@@ -886,6 +902,7 @@
       var LS_FEED_REPLIES = 'nostrclient.feedReplies.v1';
       var LS_SHOW_LINKS = 'nostrclient.showLinkTargets.v1';
       var LS_HISTORY = 'nostrclient.historyPeriod.v1';
+      var LS_ZAP = 'nostrclient.zapDefaults.v1';
       var DEFAULT_BLOSSOM = 'https://blossom.nostr.build';
       var FALLBACK_BLOSSOM = 'https://blossom.primal.net';
       var PAGE_SIZE = 100;
@@ -1102,6 +1119,22 @@
       try {
         var hp = parseInt(localStorage.getItem(LS_HISTORY) || '', 10);
         if (HISTORY_PERIODS.indexOf(hp) !== -1) historyPeriodSec = hp;
+      } catch (e) {}
+      /* 設定「デフォルトZap額 / Zapボタンの動作」: amount は正の整数 (sats)、
+         不正な保存値のときは null（タップ時は金額画面にフォールバックする）。
+         mode は 'sheet'（金額画面を開く）| 'instant'（デフォルト額で即Zap）。 */
+      var ZAP_DEFAULT_AMOUNT = 21;
+      var zapDefaults = { amount: ZAP_DEFAULT_AMOUNT, mode: 'sheet' };
+      try {
+        var zraw = localStorage.getItem(LS_ZAP);
+        if (zraw) {
+          var zo = JSON.parse(zraw);
+          if (zo && typeof zo === 'object') {
+            var za = parseInt(zo.amount, 10);
+            zapDefaults.amount = (!isNaN(za) && za > 0) ? za : null;
+            zapDefaults.mode = zo.mode === 'instant' ? 'instant' : 'sheet';
+          }
+        }
       } catch (e) {}
       /* --- 自動遡り（バックフィル）の状態: フォロー中フィード --- */
       var feedGen = 0;               // startFeedのたびに増やし、古い遡りループを無効化する
@@ -2131,7 +2164,7 @@
         setIcon(zapBtn,'zap');
         var zapCount = countSpan('zap-count'); zapCount.textContent = st0 && st0.zapsMsat > 0 ? fmtSats(st0.zapsMsat) : ''; if(st0 && st0.zapsMsat>0) zapCount.title='合計 ' + fmtSats(st0.zapsMsat) + ' sats';
         zapBtn.appendChild(zapCount);
-        zapBtn.addEventListener('click', function () { toggleZapPanel(panel, ev); });
+        zapBtn.addEventListener('click', function () { handleZapTap(panel, ev, zapBtn); });
 
         actions.appendChild(replyBtn); if (ev.kind !== 42) actions.appendChild(rpBtn); actions.appendChild(likeBtn); actions.appendChild(zapBtn);
         foot.appendChild(actions); foot.appendChild(panel);
@@ -2304,6 +2337,109 @@
         }
         return null;
       }
+      /* ---------- zap defaults (settings) ---------- */
+      function isValidZapAmount(v) {
+        var n = (typeof v === 'number') ? v : parseInt(v, 10);
+        return !isNaN(n) && isFinite(n) && n > 0 && Math.floor(n) === n;
+      }
+      function getZapDefaultAmount() {
+        return isValidZapAmount(zapDefaults.amount) ? parseInt(zapDefaults.amount, 10) : null;
+      }
+      function saveZapDefaults() {
+        try { localStorage.setItem(LS_ZAP, JSON.stringify({ amount: zapDefaults.amount, mode: zapDefaults.mode })); } catch (e) { /* ignore */ }
+      }
+      function syncZapSettingsUI() {
+        var amt = getZapDefaultAmount();
+        var inp = $('zapDefaultAmountInput');
+        if (inp) inp.value = amt === null ? '' : String(amt);
+        var sel = $('zapModeSelect');
+        if (sel) sel.value = zapDefaults.mode === 'instant' ? 'instant' : 'sheet';
+      }
+      function setZapDefaultAmount(raw) {
+        var n = parseInt(String(raw == null ? '' : raw).trim(), 10);
+        if (isNaN(n) || n <= 0) {
+          zapDefaults.amount = null;
+          saveZapDefaults();
+          syncZapSettingsUI();
+          setMsg($('zapSettingsMsg'), 'デフォルトZap額には1以上の整数（sats）を入力してください。未設定の間は、Zapボタンを押すと金額画面が開きます。', 'err');
+          return;
+        }
+        zapDefaults.amount = n;
+        saveZapDefaults();
+        syncZapSettingsUI();
+        setMsg($('zapSettingsMsg'), 'デフォルトZap額を ' + n + ' sats に保存しました。', 'ok');
+      }
+      function setZapMode(mode) {
+        zapDefaults.mode = mode === 'instant' ? 'instant' : 'sheet';
+        saveZapDefaults();
+        syncZapSettingsUI();
+        setMsg($('zapSettingsMsg'), zapDefaults.mode === 'instant' ? 'Zapボタンの動作を「デフォルト額で即Zap」に保存しました。' : 'Zapボタンの動作を「金額画面を開く」に保存しました。', 'ok');
+      }
+      /* Zap tap routing: instant mode runs only when the default amount is
+         valid AND NWC is configured (in-app payment is possible). Anything
+         else — sheet mode, no NWC, invalid amount — opens the sheet, which
+         itself shows the invoice + lightning: link fallback. */
+      function handleZapTap(panel, ev, btn) {
+        if (panel && panel.dataset.open === 'zap') { toggleZapPanel(panel, ev); return; }
+        var amt = getZapDefaultAmount();
+        if (zapDefaults.mode === 'instant' && amt !== null && nwcUrl && btn) {
+          runInstantZap(panel, ev, btn, amt);
+          return;
+        }
+        toggleZapPanel(panel, ev);
+      }
+      function runInstantZap(panel, ev, btn, sats) {
+        if (btn.dataset.zapBusy === '1') return;
+        btn.dataset.zapBusy = '1';
+        var wasDisabled = btn.disabled;
+        var oldTitle = btn.title;
+        btn.disabled = true;
+        btn.classList.add('zap-busy');
+        btn.setAttribute('aria-busy', 'true');
+        btn.title = 'Zapを送信中…';
+        var spin = document.createElement('span');
+        spin.className = 'spinner zap-spin';
+        spin.setAttribute('aria-hidden', 'true');
+        btn.appendChild(spin);
+        // doZap reports progress/errors through msg/resultBox elements; for
+        // instant zap they stay off-screen and the button + toast carry the
+        // feedback instead. doZap still toasts and applies the optimistic
+        // count update itself on NWC success.
+        var msg = document.createElement('p');
+        var resultBox = document.createElement('div');
+        function cleanup() {
+          if (spin.parentNode) spin.parentNode.removeChild(spin);
+          btn.classList.remove('zap-busy');
+          btn.removeAttribute('aria-busy');
+          btn.title = oldTitle;
+          btn.disabled = wasDisabled;
+          delete btn.dataset.zapBusy;
+        }
+        doZap(ev, sats, '', msg, resultBox).then(function () {
+          cleanup();
+          btn.classList.add('zap-flash');
+          btn.classList.add('done');
+          var check = document.createElement('span');
+          check.className = 'zap-check';
+          check.textContent = '✓';
+          check.setAttribute('aria-hidden', 'true');
+          btn.appendChild(check);
+          setTimeout(function () {
+            if (check.parentNode) check.parentNode.removeChild(check);
+            btn.classList.remove('zap-flash');
+            btn.classList.remove('done');
+          }, 2000);
+        }, function (e) {
+          cleanup();
+          var detail = (msg.textContent || '').trim() || ('Zapに失敗しました：' + errText(e));
+          toast(detail);
+          // No Lightning address is definitive — the sheet could only repeat
+          // the same error, so the toast is the feedback there. Every other
+          // failure falls back to the sheet (pre-filled with the default
+          // amount) so the user can retry manually.
+          if (!(e && e.message === 'no-lnurl')) toggleZapPanel(panel, ev);
+        });
+      }
       function toggleZapPanel(panel, ev) {
         if (panel.dataset.open === 'zap') { panel.textContent = ''; panel.dataset.open = ''; return; }
         panel.dataset.open = 'zap';
@@ -2317,9 +2453,11 @@
 
         var amounts = document.createElement('div');
         amounts.className = 'zap-amounts';
-        var selectedSats = 100;
+        var zapPresetAmounts = [21, 100, 500, 1000];
+        var defAmt = getZapDefaultAmount();
+        var selectedSats = defAmt !== null ? defAmt : 100;
         var presetBtns = [];
-        [21, 100, 500, 1000].forEach(function (amt) {
+        zapPresetAmounts.forEach(function (amt) {
           var b = document.createElement('button');
           b.type = 'button';
           b.className = 'zap-amt';
@@ -2343,6 +2481,12 @@
           if (customInput.value) presetBtns.forEach(function (x) { x.setAttribute('aria-pressed', 'false'); });
         });
         box.appendChild(customInput);
+        // Default amount that is not one of the presets goes into the custom
+        // field so the sheet opens with the default filled in either way.
+        if (defAmt !== null && zapPresetAmounts.indexOf(defAmt) === -1) {
+          customInput.value = String(defAmt);
+          presetBtns.forEach(function (x) { x.setAttribute('aria-pressed', 'false'); });
+        }
 
         var commentInput = document.createElement('input');
         commentInput.type = 'text';
@@ -2487,8 +2631,11 @@
           resultBox.appendChild(row);
           return null;
         }).catch(function (e) {
-          if (e && e.message === 'no-lnurl') return;
+          // Failures reject so callers (the sheet's send button, instant zap)
+          // can react; the message itself is still shown via msg as before.
+          if (e && e.message === 'no-lnurl') throw e;
           setMsg(msg, 'Zapに失敗しました：' + errText(e), 'err');
+          throw e;
         });
       }
 
@@ -4455,7 +4602,7 @@
           var lvZapBtn = document.createElement('button');
           lvZapBtn.type='button'; lvZapBtn.className='btn small-btn'; lvZapBtn.textContent='⚡ Zap';
           lvZapBtn.title='このユーザーにZap'; lvZapBtn.setAttribute('aria-label','Zap');
-          (function(panelEl, pubk){ lvZapBtn.addEventListener('click', function(){ toggleZapPanel(panelEl, {pubkey: pubk, id: null}); }); })(profileZapPanel, pk);
+          (function(panelEl, pubk){ lvZapBtn.addEventListener('click', function(){ handleZapTap(panelEl, {pubkey: pubk, id: null}, lvZapBtn); }); })(profileZapPanel, pk);
           lvWrap.appendChild(lvZapBtn);
           rows.appendChild(profileRow('Lightning', lvWrap));
         }
@@ -4510,7 +4657,7 @@
           var pzBtn = document.createElement('button');
           pzBtn.type='button'; pzBtn.className='btn profile-zap-btn'; pzBtn.appendChild(document.createTextNode('⚡ ')); appendTextWithEmoji(pzBtn, profileName(pk), profileEmojiMap(pk)); pzBtn.appendChild(document.createTextNode(' さんに Zap'));
           pzBtn.title='Zap'; pzBtn.setAttribute('aria-label','Zap');
-          (function(panelEl, pubk){ pzBtn.addEventListener('click', function(){ toggleZapPanel(panelEl, {pubkey: pubk, id: null}); }); })(profileZapPanel, pk);
+          (function(panelEl, pubk){ pzBtn.addEventListener('click', function(){ handleZapTap(panelEl, {pubkey: pubk, id: null}, pzBtn); }); })(profileZapPanel, pk);
           body.appendChild(pzBtn);
           body.appendChild(profileZapPanel);
         } else if (meta) {
@@ -5779,6 +5926,9 @@
           $('historyPeriodSelect').value = String(historyPeriodSec);
           $('historyPeriodSelect').addEventListener('change', function () { setHistoryPeriod(this.value); });
         }
+        syncZapSettingsUI();
+        if ($('zapDefaultAmountInput')) $('zapDefaultAmountInput').addEventListener('change', function () { setZapDefaultAmount(this.value); });
+        if ($('zapModeSelect')) $('zapModeSelect').addEventListener('change', function () { setZapMode(this.value); });
         if ($('btnUniverseMore')) $('btnUniverseMore').addEventListener('click', function () { loadMoreUniverse(); });
         if ($('composeCwToggle')) $('composeCwToggle').addEventListener('change', function () {
           var r = $('composeCwReason');
