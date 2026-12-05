@@ -1138,9 +1138,9 @@
       var composeImages = []; // {url, sha256, mime, dim, name}
       var composeUploading = 0;
 
-      var currentView = 'search'; // 'timeline' | 'search' | 'messages' | 'notifications' | 'profile' | 'thread' | 'settings'
-      var tabBeforeSettings = 'search';
-      var tabBeforeProfile = 'search';
+      var currentView = 'timeline'; // 'timeline' | 'search' | 'messages' | 'notifications' | 'profile' | 'thread' | 'settings'
+      var tabBeforeSettings = 'timeline';
+      var tabBeforeProfile = 'timeline';
       var timelineScrollY = 0;
       var lastProfilePk = null;
       /* プロフィールのフォロー関係: 表示中プロフィールの最新 kind 3 を
@@ -4590,7 +4590,7 @@
         if (name === 'notifications') loadNotifications(true);
       }
       function goBackFromPushed() {
-        var t = tabBeforeProfile || 'search';
+        var t = tabBeforeProfile || 'timeline';
         showView(t);
       }
       function parsePubkeyInput(input) {
@@ -6064,6 +6064,9 @@
           signerVerified = false;
           updateSignerUI();
           setMsg(msgElm, 'Claveの応答を確認できませんでした：' + errText(e) + '（Claveを開いた状態で、もう一度お試しください）', 'err');
+          // 起動直後の確認失敗でもタイムラインが「読み込み中…」のままに
+          // ならないよう、保存済みの公開鍵で読み取りだけでも開始する。
+          if (currentView === 'timeline' && signerInfo && signerInfo.userPubkey) startFeed();
           return false;
         });
       }
@@ -6244,7 +6247,7 @@
         $('navMessages').addEventListener('click', function () { closeConversationSilent(); showView('messages'); });
         $('navNotifications').addEventListener('click', function () { showView('notifications'); });
         $('navSettings').addEventListener('click', function () {
-          if (currentView === 'settings') { showView(tabBeforeSettings || 'search'); }
+          if (currentView === 'settings') { showView(tabBeforeSettings || 'timeline'); }
           else { showView('settings'); }
         });
         if ($('btnSearch')) $('btnSearch').addEventListener('click', doSearch);
@@ -6368,7 +6371,7 @@
         loadBlossomSetting();
         loadChannelsSetting();
         bindUI();
-        showView('search');
+        showView('timeline');
         feedMode = 'home';
         setMsg($('feedStatus'), 'ライブラリを読み込んでいます…');
         loadLibs().then(function () {
@@ -6377,6 +6380,10 @@
           updateRelayStatus();
           setInterval(updateRelayStatus, 4000);
           restoreSigner();
+          // 起動画面はフォロー中（タイムライン）。署名機の保存が無い場合は
+          // ここで startFeed を呼び、接続を促す案内を表示する（接続が復元
+          // できた場合は verifySigner 成功時に switchToHomeFeed が呼ぶ）。
+          if (!signer) startFeed();
         }).catch(function (e) {
           setMsg($('feedStatus'), 'ライブラリの読み込みに失敗しました。通信環境を確認して、ページを再読み込みしてください。（' + errText(e) + '）', 'err');
           $('relayStatus').textContent = '読み込み失敗';
