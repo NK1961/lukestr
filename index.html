@@ -159,6 +159,7 @@
       .chat-msg.theirs { align-self: flex-start; background: var(--surface-2); color: var(--ink); border-bottom-left-radius: 4px; }
       .chat-time { font-size: 11px; color: var(--muted); }
       .chat-time.mine { align-self: flex-end; } .chat-time.theirs { align-self: flex-start; }
+      .universe-relay-url { font-family: var(--mono); font-size: 12.5px; word-break: break-all; line-height: 1.5; }
       .relay-list { font-family: var(--mono); font-size: 12px; word-break: break-all; margin: 4px 0 0; padding-left: 18px; }
       .relay-list li { padding: 2px 0; }
       details.relay-details { margin-top: 4px; } details.relay-details summary { cursor: pointer; color: var(--accent); font-size: 13px; min-height: 2rem; }
@@ -924,6 +925,24 @@
           <p class="msg" id="relayMsg" role="status"></p>
         </section>
 
+        <!-- ユニバースのリレー -->
+        <section class="card">
+          <h2>ユニバースのリレー</h2>
+          <p class="small muted">
+            「検索」タブに表示するユニバース（全体の投稿）を取得するリレーを指定します。
+            キーワード検索でも、検索リレー（relay.nostr.band）に加えてここで指定したリレーに問い合わせます（本文にキーワードを含む投稿だけが結果に入ります）。
+          </p>
+          <p class="small muted">空の場合は読み取りリレーと同じになります。</p>
+          <div id="universeRelayList" class="channel-list"></div>
+          <label class="field-label" for="universeRelayInput">リレーURLを追加</label>
+          <input type="text" id="universeRelayInput" class="mono" placeholder="wss://…" autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <div class="btn-row">
+            <button class="btn ghost" id="btnAddUniverseRelay" type="button">追加する</button>
+            <button class="btn plain" id="btnCopyReadRelays" type="button">読み取りリレーをコピー</button>
+          </div>
+          <p class="msg" id="universeRelayMsg" role="status"></p>
+        </section>
+
       </div>
 
     </div>
@@ -963,6 +982,7 @@
       var LS_SHOW_LINKS = 'nostrclient.showLinkTargets.v1';
       var LS_HISTORY = 'nostrclient.historyPeriod.v1';
       var LS_ZAP = 'nostrclient.zapDefaults.v1';
+      var LS_UNIVERSE_RELAYS = 'nostrclient.universeRelays.v1';
       var DEFAULT_BLOSSOM = 'https://blossom.nostr.build';
       var FALLBACK_BLOSSOM = 'https://blossom.primal.net';
       var PAGE_SIZE = 100;
@@ -1243,6 +1263,9 @@
       var universeManualLoading = false;
       var universeLoadStartedAt = 0;
       var universePeriodUsed = 0;    // 読み込み済みユニバースが使った期間（延長時の再開判定用）
+      var universeRelays = [];       // 設定「ユニバースのリレー」（読み込み時に loadUniverseRelaysSetting が状態を決める）
+      var DEFAULT_UNIVERSE_RELAYS = ['wss://yabu.me']; // 未設定（キーなし）のときの既定
+      var universeStale = false;     // ユニバースのリレー設定が変わり、次回表示時に読み直しが必要
       var cwRevealed = {}; // NIP-36: 表示済みにしたイベントid（メモリ内のみ・保存しない）
       var longExpanded = {}; // 長文投稿を展開したイベントid（メモリ内のみ・保存しない）
       var profiles = {};        // pubkey -> {name, display_name, picture, about, nip05, ...}
@@ -1295,6 +1318,103 @@
           if (out.indexOf(u) === -1) out.push(u);
         });
         return out;
+      }
+      /* ---------- ユニバースのリレー設定 ----------
+         「検索」タブのユニバース取得先を差し替える設定。検証・末尾
+         スラッシュ除去・重複排除は読み取りリレーと同じ規則。状態は
+         「キーなし = 既定の yabu.me のみ」「空配列 = 読み取りリレー
+         (relayList) を使う」「URLあり = そのリストのみ」の3通り。
+         キーワード検索 (NIP-50) もこの実効リレーを併用する（doSearch
+         参照）。フォロー中フィード・通知・DM などには影響しない。 */
+      function normalizeRelayUrl(u) {
+        if (typeof u !== 'string') return null;
+        var s = u.trim();
+        if (!/^wss?:\/\/.+/.test(s)) return null;
+        return s.replace(/\/+$/, '');
+      }
+      function cleanRelayArray(arr) {
+        var out = [];
+        (arr || []).forEach(function (u) {
+          var n = normalizeRelayUrl(u);
+          if (n && out.indexOf(n) === -1) out.push(n);
+        });
+        return out;
+      }
+      function loadUniverseRelaysSetting() {
+        // 状態は3通り: キーなし（未設定）→ 既定の yabu.me のみ /
+        // キーあり・空配列 → 読み取りリレーにフォールバック /
+        // キーあり・URLあり → そのリストをそのまま使う。
+        universeRelays = DEFAULT_UNIVERSE_RELAYS.slice();
+        try {
+          var raw = localStorage.getItem(LS_UNIVERSE_RELAYS);
+          if (raw != null) {
+            var arr = JSON.parse(raw);
+            if (Array.isArray(arr)) universeRelays = cleanRelayArray(arr);
+          }
+        } catch (e) { /* 壊れた保存値は未設定として既定を使う */ }
+        renderUniverseRelayList();
+      }
+      function saveUniverseRelays() {
+        try { localStorage.setItem(LS_UNIVERSE_RELAYS, JSON.stringify(universeRelays)); } catch (e) { /* ignore */ }
+        // 表示中のユニバースはそのままにし、次に検索タブを開いたときに
+        // 新しいリレーで読み直す（loadUniverseFeed が stale を見る）。
+        universeStale = true;
+      }
+      function universeRelayTargets() {
+        return universeRelays.length ? universeRelays.slice() : relayList.slice();
+      }
+      function renderUniverseRelayList() {
+        var box = $('universeRelayList');
+        if (!box) return;
+        box.textContent = '';
+        if (!universeRelays.length) {
+          var p = document.createElement('p');
+          p.className = 'small muted';
+          p.textContent = '指定なし（読み取りリレーと同じ）';
+          box.appendChild(p);
+          return;
+        }
+        universeRelays.forEach(function (u) {
+          var item = document.createElement('div');
+          item.className = 'channel-item';
+          var main = document.createElement('div');
+          main.className = 'ch-item-main';
+          var url = document.createElement('div');
+          url.className = 'universe-relay-url';
+          url.textContent = u;
+          main.appendChild(url);
+          var rm = document.createElement('button');
+          rm.type = 'button';
+          rm.className = 'btn plain small-btn';
+          rm.textContent = '削除';
+          (function (target) { rm.addEventListener('click', function () { removeUniverseRelay(target); }); })(u);
+          item.appendChild(main);
+          item.appendChild(rm);
+          box.appendChild(item);
+        });
+      }
+      function addUniverseRelay() {
+        var inp = $('universeRelayInput');
+        var n = normalizeRelayUrl(inp ? inp.value : '');
+        if (!n) { setMsg($('universeRelayMsg'), 'wss:// で始まるリレーURLを入力してください。', 'err'); return; }
+        if (universeRelays.indexOf(n) !== -1) { setMsg($('universeRelayMsg'), 'このリレーはすでに追加されています。', 'err'); return; }
+        universeRelays.push(n);
+        saveUniverseRelays();
+        renderUniverseRelayList();
+        if (inp) inp.value = '';
+        setMsg($('universeRelayMsg'), '追加しました。次に検索タブを開いたときに反映されます。', 'ok');
+      }
+      function removeUniverseRelay(u) {
+        universeRelays = universeRelays.filter(function (x) { return x !== u; });
+        saveUniverseRelays();
+        renderUniverseRelayList();
+        setMsg($('universeRelayMsg'), universeRelays.length ? '削除しました。次に検索タブを開いたときに反映されます。' : '削除しました。ユニバースは読み取りリレーから取得します。', 'ok');
+      }
+      function copyReadRelaysToUniverse() {
+        universeRelays = cleanRelayArray(relayList);
+        saveUniverseRelays();
+        renderUniverseRelayList();
+        setMsg($('universeRelayMsg'), '読み取りリレーをコピーしました。ここから追加・削除して調整できます。', 'ok');
       }
       function updateRelayStatus() {
         if (!pool) { $('relayStatus').textContent = '初期化中…'; return; }
@@ -5263,7 +5383,8 @@
         if (!pool) return Promise.resolve(false);
         var f = { kinds: [1], limit: PAGE_SIZE };
         if (universeOldest !== null) f.until = universeOldest - 1;
-        return queryWithTimeout(f, 12000).then(function (events) {
+        // ユニバースは専用リレー設定（未設定なら読み取りリレー）だけに問い合わせる
+        return queryOnRelays(universeRelayTargets(), f, 12000).then(function (events) {
           var evs = events || [];
           if (!evs.length) { universeExhausted = true; return false; }
           var minTs = null;
@@ -5351,6 +5472,11 @@
       function loadUniverseFeed() {
         if (!pool) return;
         if (universeMode === 'search') return; // 検索結果の表示中は上書きしない
+        if (universeStale) {
+          // リレー設定が変わった: 表示中の一覧は触らず、次に開いたここで読み直す
+          universeStale = false;
+          universeLoaded = false;
+        }
         if (universeLoaded) {
           // 読み込み済みでも、設定期間が長くなっていたら現在位置から遡りを再開する
           if (historyPeriodSec > universePeriodUsed && !universeExhausted && !universeBackfilling && !universeManualLoading) {
@@ -5400,14 +5526,36 @@
         if (ub) ub.disabled = true;
         $('searchFeedTitle').textContent = '検索結果：「' + q + '」';
         $('btnSearchClear').hidden = false;
-        queryOnRelays([SEARCH_RELAY], { kinds: [1], search: q, limit: 30 }, 15000).then(function (events) {
-          if (!(events || []).length) {
-            setMsg($('searchMsg'), '検索結果が見つかりませんでした。検索リレー（relay.nostr.band）から結果が返らなかったか、該当する投稿がありません。ユニバースは下に表示したままです。', 'err');
+        // 検索リレー (relay.nostr.band) に加えて、ユニバースの実効リレーにも
+        // NIP-50 の search で問い合わせ、結果を id で重複排除して統合する。
+        // ただしユニバース側リレーは search を無視して無関係な新着を返す
+        // ことがあるため、そちら由来の投稿は本文にキーワード（大文字小文字
+        // 無視）を含むものだけを採用する。nostr.band 由来は索引の一致を
+        // 信頼してそのまま採用する。ユニバース側がエラー/タイムアウト
+        // しても queryOnRelays が [] を返すので静かにスキップされる。
+        var searchFilter = { kinds: [1], search: q, limit: 30 };
+        var bandP = queryOnRelays([SEARCH_RELAY], searchFilter, 15000);
+        var uniTargets = universeRelayTargets().filter(function (u) { return u !== SEARCH_RELAY; });
+        var uniP = uniTargets.length ? queryOnRelays(uniTargets, searchFilter, 15000) : Promise.resolve([]);
+        Promise.all([bandP, uniP]).then(function (res) {
+          var seen = {}, events = [];
+          (res[0] || []).forEach(function (ev) {
+            if (ev && ev.id && !seen[ev.id]) { seen[ev.id] = true; events.push(ev); }
+          });
+          var ql = q.toLowerCase();
+          (res[1] || []).forEach(function (ev) {
+            if (!ev || !ev.id || seen[ev.id]) return;
+            if (String(ev.content || '').toLowerCase().indexOf(ql) === -1) return;
+            seen[ev.id] = true;
+            events.push(ev);
+          });
+          if (!events.length) {
+            setMsg($('searchMsg'), '検索結果が見つかりませんでした。検索リレー（relay.nostr.band）とユニバースのリレーから結果が返らなかったか、該当する投稿がありません。ユニバースは下に表示したままです。', 'err');
             reloadUniverseFeedSoft();
             return;
           }
-          setMsg($('searchMsg'), (events || []).length + ' 件見つかりました。', 'ok');
-          setMsg($('searchFeedStatus'), (events || []).length + ' 件を表示中');
+          setMsg($('searchMsg'), events.length + ' 件見つかりました。', 'ok');
+          setMsg($('searchFeedStatus'), events.length + ' 件を表示中');
           renderInto($('searchFeed'), events);
         }).catch(function (e) {
           setMsg($('searchMsg'), '検索に失敗しました：' + errText(e) + '。ユニバースは下に表示したままです。', 'err');
@@ -6314,6 +6462,9 @@
           if (r) { r.hidden = !this.checked; if (this.checked) r.focus(); }
         });
         if ($('btnResetFontSize')) $('btnResetFontSize').addEventListener('click', function () { applyFontScale(100, true); setMsg($('fontSizeMsg'), '文字サイズを標準（100%）に戻しました。', 'ok'); toast('文字サイズを標準に戻しました'); });
+        if ($('btnAddUniverseRelay')) $('btnAddUniverseRelay').addEventListener('click', addUniverseRelay);
+        if ($('btnCopyReadRelays')) $('btnCopyReadRelays').addEventListener('click', copyReadRelaysToUniverse);
+        if ($('universeRelayInput')) $('universeRelayInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addUniverseRelay(); } });
         if ($('btnSaveBlossom')) $('btnSaveBlossom').addEventListener('click', saveBlossomSetting);
         if ($('btnResetBlossom')) $('btnResetBlossom').addEventListener('click', function(){ $('blossomServerInput').value = DEFAULT_BLOSSOM; saveBlossomSetting(); });
         if ($('btnAttachImage')) $('btnAttachImage').addEventListener('click', function(){ if ($('composeFileInput')) $('composeFileInput').click(); });
@@ -6349,6 +6500,8 @@
           relayList = parsed;
           $('relayList').value = parsed.join('\n');
           try { localStorage.setItem(LS_RELAYS, JSON.stringify(parsed)); } catch (e) {}
+          // ユニバース専用リレー未設定時は読み取りリレーに追随するので、次回読み直す
+          if (!universeRelays.length) universeStale = true;
           followList = null; followListStatus = ''; followFetchPromise = null;
           eventCache = {}; eventFetchPending = {};
           if (pool) { try { pool.destroy(); } catch (e) {} }
@@ -6367,6 +6520,7 @@
       function init() {
         loadFontScale();
         loadRelaySetting();
+        loadUniverseRelaysSetting();
         loadNwcSetting();
         loadBlossomSetting();
         loadChannelsSetting();
