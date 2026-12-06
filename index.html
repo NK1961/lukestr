@@ -319,6 +319,16 @@
       .act-btn { min-width: 44px; min-height: 40px; justify-content: center; padding: 6px 10px; gap: 4px; }
       .act-btn svg { width: 20px; height: 20px; flex: none; display: block; }
       .act-btn .act-count { font-size: calc(13px * var(--text-scale)); }
+      /* author without a Lightning address: no zap button, only the
+         received-zap total remains as a static (non-tappable) indicator */
+      .zap-total { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 44px; min-height: 40px; padding: 6px 10px; color: var(--muted); }
+      .zap-total svg { width: 20px; height: 20px; flex: none; display: block; }
+      /* tappable profile stats (フォロー中 / フォロワー) */
+      .profile-stat-btn {
+        background: none; border: 0; border-radius: 6px; padding: 2px 6px; margin: -2px -6px;
+        color: var(--accent); font-weight: 700; cursor: pointer; text-align: left; min-height: 2rem;
+      }
+      .profile-stat-btn:hover { text-decoration: underline; }
       .note-images { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
       .note-img { max-width: 100%; max-height: 320px; width: auto; height: auto; object-fit: contain; border-radius: 12px; display: block; cursor: pointer; background: var(--surface-2); }
       .quoted-card .note-img { max-height: 180px; }
@@ -684,6 +694,19 @@
           <h2>最近の投稿</h2>
           <p class="msg muted" id="profileNotesStatus" role="status"></p>
           <div id="profileNotes"></div>
+        </section>
+      </div>
+
+      <!-- ================= ユーザーリスト画面（フォロー中／フォロワー） ================= -->
+      <div id="viewUserList" hidden>
+        <div class="back-row">
+          <button class="btn plain small-btn" id="btnUserListBack" type="button">← 戻る</button>
+        </div>
+        <section class="card">
+          <h2 id="userListTitle">フォロー中</h2>
+          <p class="msg muted" id="userListStatus" role="status"></p>
+          <p class="small muted" id="userListNote" hidden></p>
+          <div id="userListBody"></div>
         </section>
       </div>
 
@@ -1158,7 +1181,7 @@
       var composeImages = []; // {url, sha256, mime, dim, name}
       var composeUploading = 0;
 
-      var currentView = 'timeline'; // 'timeline' | 'search' | 'messages' | 'notifications' | 'profile' | 'thread' | 'settings'
+      var currentView = 'timeline'; // 'timeline' | 'search' | 'messages' | 'notifications' | 'profile' | 'thread' | 'settings' | 'userlist'
       var tabBeforeSettings = 'timeline';
       var tabBeforeProfile = 'timeline';
       var timelineScrollY = 0;
@@ -1171,6 +1194,8 @@
       var profileFollowsYouFor = null;
       var profileFollowBusy = false; // 自分の kind 3 を署名・公開中
       var profileUnfollowConfirmFor = null; // フォロー解除の確認を表示中の pubkey
+      var userListState = null; // { ownerPk, kind: 'following' | 'followers' } 表示中ユーザーリスト
+      var profileReturnToList = false; // リストから開いたプロフィールでは「戻る」でリストへ戻る
       var SEARCH_RELAY = 'wss://relay.nostr.band';
       var LS_NOTIF_SEEN = 'nostrclient.notifSeen.v1';
       var dmConvs = {};        // counterparty pk -> [{id, fromMe, text, ts}] MEMORY ONLY
@@ -1556,6 +1581,55 @@
         document.querySelectorAll('.repost-banner[data-reposter="' + pk + '"]').forEach(function (b) {
           var label = b.querySelector('.repost-label');
           if (label) fillProfileName(label, pk, ' さんがリポスト');
+        });
+        syncZapButtonsForAuthor(pk);
+      }
+      /* ---------- zap availability (Lightning address) ---------- */
+      /* true: kind 0 has lud16/lud06, false: kind 0 known and has neither,
+         null: profile not fetched yet (unknown ≠ no address — never hide). */
+      function authorLightningState(pk) {
+        var p = profiles[pk];
+        if (!p) return null;
+        return (p.lud16 || p.lud06) ? true : false;
+      }
+      /* Static received-total indicator shown instead of the zap button
+         for authors without a Lightning address. Keeps a .zap-count span
+         so updateEngagementUI keeps the total current; hidden while the
+         total is zero. */
+      function buildZapTotal(ev) {
+        var st0 = engagement[ev.id];
+        var sp = document.createElement('span');
+        sp.className = 'zap-total';
+        sp.dataset.author = ev.pubkey;
+        setIcon(sp, 'zap');
+        var c = document.createElement('span');
+        c.className = 'act-count zap-count';
+        c.textContent = st0 && st0.zapsMsat > 0 ? fmtSats(st0.zapsMsat) : '';
+        if (st0 && st0.zapsMsat > 0) sp.title = '合計 ' + fmtSats(st0.zapsMsat) + ' sats';
+        sp.appendChild(c);
+        if (!(st0 && st0.zapsMsat > 0)) sp.hidden = true;
+        return sp;
+      }
+      /* When an author's profile arrives and turns out to have no
+         Lightning address, swap that author's already-rendered zap
+         buttons for the static total indicator. */
+      function syncZapButtonsForAuthor(pk) {
+        if (authorLightningState(pk) !== false) return;
+        document.querySelectorAll('.note-actions [data-action="zap"][data-author="' + pk + '"]').forEach(function (btn) {
+          var row = btn.parentNode;
+          if (!row) return;
+          var count = btn.querySelector('.zap-count');
+          var sp = document.createElement('span');
+          sp.className = 'zap-total';
+          sp.dataset.author = pk;
+          setIcon(sp, 'zap');
+          var c = document.createElement('span');
+          c.className = 'act-count zap-count';
+          c.textContent = count ? count.textContent : '';
+          if (count && count.title) sp.title = count.title;
+          sp.appendChild(c);
+          sp.hidden = !c.textContent;
+          row.replaceChild(sp, btn);
         });
       }
       function subText(pk) {
@@ -2288,6 +2362,8 @@
           }
           var zc = row.querySelector('.zap-count');
           if (zc) { zc.textContent = st.zapsMsat > 0 ? fmtSats(st.zapsMsat) : ''; zc.title = st.zapsMsat > 0 ? '合計 ' + fmtSats(st.zapsMsat) + ' sats' : ''; }
+          var zt = row.querySelector('.zap-total');
+          if (zt) { zt.hidden = !(st.zapsMsat > 0); if (st.zapsMsat > 0) zt.title = '合計 ' + fmtSats(st.zapsMsat) + ' sats'; }
           var rc = row.querySelector('.reply-count');
           if (rc) rc.textContent = st.replies > 0 ? String(st.replies) : '';
         });
@@ -2347,15 +2423,26 @@
         likeBtn.disabled = !signer || liked0; if(!signer) likeBtn.title='いいね（署名機が未接続のため使えません）';
         likeBtn.addEventListener('click', function () { doLike(ev, likeBtn); });
 
-        var zapBtn = document.createElement('button');
-        zapBtn.type = 'button'; zapBtn.dataset.action = 'zap'; zapBtn.className = 'act-btn';
-        zapBtn.title = st0 && st0.zapsMsat>0 ? '合計 ' + fmtSats(st0.zapsMsat) + ' sats' : 'Zap'; zapBtn.setAttribute('aria-label','Zap');
-        setIcon(zapBtn,'zap');
-        var zapCount = countSpan('zap-count'); zapCount.textContent = st0 && st0.zapsMsat > 0 ? fmtSats(st0.zapsMsat) : ''; if(st0 && st0.zapsMsat>0) zapCount.title='合計 ' + fmtSats(st0.zapsMsat) + ' sats';
-        zapBtn.appendChild(zapCount);
-        zapBtn.addEventListener('click', function () { handleZapTap(panel, ev, zapBtn); });
+        /* Zap control: authors whose profile is known to have no
+           Lightning address (no lud16 / lud06) get no zap button — only
+           the received total stays visible. While the profile is still
+           unknown the button renders as before and is swapped out by
+           syncZapButtonsForAuthor once the profile arrives. */
+        var zapControl;
+        if (authorLightningState(ev.pubkey) === false) {
+          zapControl = buildZapTotal(ev);
+        } else {
+          var zapBtn = document.createElement('button');
+          zapBtn.type = 'button'; zapBtn.dataset.action = 'zap'; zapBtn.dataset.author = ev.pubkey; zapBtn.className = 'act-btn';
+          zapBtn.title = st0 && st0.zapsMsat>0 ? '合計 ' + fmtSats(st0.zapsMsat) + ' sats' : 'Zap'; zapBtn.setAttribute('aria-label','Zap');
+          setIcon(zapBtn,'zap');
+          var zapCount = countSpan('zap-count'); zapCount.textContent = st0 && st0.zapsMsat > 0 ? fmtSats(st0.zapsMsat) : ''; if(st0 && st0.zapsMsat>0) zapCount.title='合計 ' + fmtSats(st0.zapsMsat) + ' sats';
+          zapBtn.appendChild(zapCount);
+          zapBtn.addEventListener('click', function () { handleZapTap(panel, ev, zapBtn); });
+          zapControl = zapBtn;
+        }
 
-        actions.appendChild(replyBtn); if (ev.kind !== 42) actions.appendChild(rpBtn); actions.appendChild(likeBtn); actions.appendChild(zapBtn);
+        actions.appendChild(replyBtn); if (ev.kind !== 42) actions.appendChild(rpBtn); actions.appendChild(likeBtn); actions.appendChild(zapControl);
         foot.appendChild(actions); foot.appendChild(panel);
         return foot;
       }
@@ -4692,6 +4779,9 @@
         $('viewSettings').hidden = name !== 'settings';
         var vt = $('viewThread');
         if (vt) vt.hidden = name !== 'thread';
+        var vu = $('viewUserList');
+        if (vu) vu.hidden = name !== 'userlist';
+        if (['timeline', 'search', 'messages', 'notifications', 'settings'].indexOf(name) !== -1) profileReturnToList = false;
         $('navTimeline').setAttribute('aria-selected', name === 'timeline' ? 'true' : 'false');
         var nS = $('navSearch'); if (nS) nS.setAttribute('aria-selected', name === 'search' ? 'true' : 'false');
         var nM = $('navMessages'); if (nM) nM.setAttribute('aria-selected', name === 'messages' ? 'true' : 'false');
@@ -4699,7 +4789,7 @@
         $('navSettings').setAttribute('aria-selected', name === 'settings' ? 'true' : 'false');
         if (name === 'timeline') {
           setScrollTop(timelineScrollY || 0);
-        } else if (['search','messages','notifications'].indexOf(name) !== -1) {
+        } else if (['search','messages','notifications','userlist'].indexOf(name) !== -1) {
           setScrollTop(0);
         } else if (name !== 'profile' && name !== 'thread') {
           setScrollTop(0);
@@ -4852,13 +4942,21 @@
           lvWrap.appendChild(lvZapBtn);
           rows.appendChild(profileRow('Lightning', lvWrap));
         }
-        var followVal = document.createElement('span');
+        var followVal = document.createElement('button');
+        followVal.type = 'button';
+        followVal.className = 'profile-stat-btn';
         followVal.id = 'profileFollowCount';
         followVal.textContent = '読み込み中…';
+        followVal.title = 'フォロー中の一覧を表示';
+        (function (pubk) { followVal.addEventListener('click', function () { openUserList(pubk, 'following'); }); })(pk);
         rows.appendChild(profileRow('フォロー中', followVal));
-        var followerVal = document.createElement('span');
+        var followerVal = document.createElement('button');
+        followerVal.type = 'button';
+        followerVal.className = 'profile-stat-btn';
         followerVal.id = 'profileFollowerCount';
         followerVal.textContent = '読み込み中…';
+        followerVal.title = 'フォロワーの一覧を表示';
+        (function (pubk) { followerVal.addEventListener('click', function () { openUserList(pubk, 'followers'); }); })(pk);
         rows.appendChild(profileRow('フォロワー', followerVal));
         var relayWrap = document.createElement('span');
         var relayVal = document.createElement('span');
@@ -5280,10 +5378,101 @@
           var el = $('profileFollowCount');
           if (!el) return;
           if (!best) { el.textContent = '不明'; return; }
-          var count = 0;
-          (best.tags || []).forEach(function (t) { if (t[0] === 'p') count++; });
-          el.textContent = count + ' 人';
+          // Same source as the フォロー中 list: deduped p tags of the kind 3.
+          el.textContent = kind3PTags(best).length + ' 人';
         });
+      }
+      /* ---------- profile user lists (フォロー中 / フォロワー) ---------- */
+      function buildUserRow(pk) {
+        var row = document.createElement('div');
+        row.className = 'dm-row js-author-scope';
+        row.dataset.pubkey = pk;
+        var av = document.createElement('div');
+        av.className = 'avatar';
+        fillAvatar(av, pk);
+        var main = document.createElement('div');
+        main.className = 'dm-main';
+        var name = document.createElement('div');
+        name.className = 'dm-name note-name';
+        fillProfileName(name, pk);
+        var sub = document.createElement('div');
+        sub.className = 'dm-preview note-sub';
+        sub.textContent = subText(pk);
+        main.appendChild(name); main.appendChild(sub);
+        row.appendChild(av); row.appendChild(main);
+        row.addEventListener('click', function () { openProfile(pk); profileReturnToList = true; });
+        return row;
+      }
+      function renderUserListRows(pks, emptyText) {
+        var body = $('userListBody');
+        if (!body) return;
+        body.textContent = '';
+        setMsg($('userListStatus'), pks.length ? pks.length.toLocaleString('ja-JP') + ' 人' : '');
+        if (!pks.length) {
+          var p = document.createElement('p');
+          p.className = 'empty-note';
+          p.textContent = emptyText;
+          body.appendChild(p);
+          return;
+        }
+        // Rows render immediately with placeholder names; queueProfile
+        // batch-fetches kind 0 (chunked) and updateAuthorUI fills the
+        // real names / avatars in as they arrive.
+        pks.forEach(function (pk) { body.appendChild(buildUserRow(pk)); queueProfile(pk); });
+      }
+      function openUserList(ownerPk, kind) {
+        userListState = { ownerPk: ownerPk, kind: kind };
+        profileReturnToList = false;
+        $('userListTitle').textContent = kind === 'following' ? 'フォロー中' : 'フォロワー';
+        var note = $('userListNote');
+        var body = $('userListBody');
+        body.textContent = '';
+        setMsg($('userListStatus'), '読み込み中…');
+        if (kind === 'followers') {
+          note.hidden = false;
+          note.textContent = 'フォロワーは、接続中のリレーが知っているフォローリスト（kind 3）から集めたものです。実際の人数と異なる場合があります。';
+        } else {
+          note.hidden = true;
+          note.textContent = '';
+        }
+        showView('userlist');
+        setScrollTop(0);
+        function isCurrent() {
+          return userListState && userListState.ownerPk === ownerPk && userListState.kind === kind;
+        }
+        if (kind === 'following') {
+          fetchLatestKind3(ownerPk).then(function (ev) {
+            if (!isCurrent()) return;
+            if (!ev) {
+              setMsg($('userListStatus'), '');
+              renderUserListRows([], 'このユーザーのフォローリスト（kind 3）が見つかりませんでした。');
+              return;
+            }
+            var pks = kind3PTags(ev);
+            if (!pks.length) setMsg($('userListStatus'), '');
+            renderUserListRows(pks, 'フォロー中のユーザーはいません。');
+          });
+        } else {
+          var f = { kinds: [3], limit: 500 };
+          f['#p'] = [ownerPk];
+          queryWithTimeout(f, 12000).then(function (events) {
+            if (!isCurrent()) return;
+            var seen = {}, pks = [];
+            (events || []).forEach(function (ev) {
+              if (ev.pubkey && !seen[ev.pubkey]) { seen[ev.pubkey] = true; pks.push(ev.pubkey); }
+            });
+            if ((events || []).length >= 500) {
+              note.hidden = false;
+              note.textContent = '取得上限（500件）に達したため、一部のみ表示している場合があります。' + note.textContent;
+            }
+            if (!pks.length) setMsg($('userListStatus'), '');
+            renderUserListRows(pks, 'フォロワーは見つかりませんでした（取得できた範囲では0人です）。');
+          }).catch(function () {
+            if (!isCurrent()) return;
+            setMsg($('userListStatus'), '');
+            renderUserListRows([], 'フォロワーを取得できませんでした。');
+          });
+        }
       }
       function loadProfileNotes(pk) {
         var notesBox = $('profileNotes');
@@ -6412,7 +6601,19 @@
         if ($('btnDmBack')) $('btnDmBack').addEventListener('click', closeConversation);
         if ($('btnDmSend')) $('btnDmSend').addEventListener('click', doSendDm);
         if ($('btnNotifRetry')) $('btnNotifRetry').addEventListener('click', function () { loadNotifications(true); });
-        $('btnProfileBack').addEventListener('click', function () { goBackFromPushed(); });
+        $('btnProfileBack').addEventListener('click', function () {
+          if (profileReturnToList && userListState) {
+            profileReturnToList = false;
+            showView('userlist');
+            setScrollTop(0);
+            return;
+          }
+          goBackFromPushed();
+        });
+        if ($('btnUserListBack')) $('btnUserListBack').addEventListener('click', function () {
+          if (userListState && userListState.ownerPk) openProfile(userListState.ownerPk);
+          else goBackFromPushed();
+        });
         $('btnThreadBack').addEventListener('click', function () { closeThread(); });
         $('btnProfileLookup').addEventListener('click', function () {
           viewUser($('profileNpubInput').value, $('profileLookupMsg'));
