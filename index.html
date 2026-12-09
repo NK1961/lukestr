@@ -1576,7 +1576,7 @@
           var av2 = scope.querySelector('.avatar');
           if (av2) fillAvatar(av2, pk);
           var sb = scope.querySelector('.note-sub');
-          if (sb) sb.textContent = subText(pk);
+          if (sb) sb.textContent = handleFor(pk);
         });
         document.querySelectorAll('.repost-banner[data-reposter="' + pk + '"]').forEach(function (b) {
           var label = b.querySelector('.repost-label');
@@ -1632,7 +1632,19 @@
           row.replaceChild(sp, btn);
         });
       }
-      function subText(pk) {
+      /* Handle shown as a user's sub-label wherever the shortened npub
+         used to appear: "@" + the profile's NIP-05 identifier when it
+         has one (display only — never verified; a leading "_@" root
+         identifier loses the "_"), else "@" + the profile's name, else
+         the shortened npub while no profile is available yet. */
+      function handleFor(pk) {
+        var p = profiles[pk];
+        if (p) {
+          var nip = sanitizeName(p.nip05);
+          if (nip) return nip.indexOf('_@') === 0 ? nip.slice(1) : '@' + nip;
+          var nm = sanitizeName(p.name);
+          if (nm) return '@' + nm;
+        }
         try {
           var npub = NT ? NT.nip19.npubEncode(pk) : pk;
           return npub.slice(0, 16) + '…' + npub.slice(-6);
@@ -2129,7 +2141,7 @@
         name.addEventListener('click', function () { openProfile(original.pubkey); });
         var sub = document.createElement('div');
         sub.className = 'note-sub';
-        sub.textContent = subText(original.pubkey);
+        sub.textContent = handleFor(original.pubkey);
         meta.appendChild(name); meta.appendChild(sub);
         var time = document.createElement('div');
         time.className = 'note-time';
@@ -2200,7 +2212,7 @@
         name.addEventListener('click', function () { openProfile(ev.pubkey); });
         var sub = document.createElement('div');
         sub.className = 'note-sub';
-        sub.textContent = subText(ev.pubkey);
+        sub.textContent = handleFor(ev.pubkey);
         meta.appendChild(name); meta.appendChild(sub);
         var time = document.createElement('div');
         time.className = 'note-time';
@@ -4881,12 +4893,15 @@
         fillProfileName(disp, pk);
         var nm = document.createElement('div');
         nm.className = 'profile-name';
-        var handle = meta ? sanitizeName(meta.name) : '';
-        if (handle) {
+        var nip05 = meta ? sanitizeName(meta.nip05) : '';
+        var pname = meta ? sanitizeName(meta.name) : '';
+        if (nip05) {
+          nm.textContent = nip05.indexOf('_@') === 0 ? nip05.slice(1) : '@' + nip05;
+        } else if (pname) {
           nm.appendChild(document.createTextNode('@'));
-          appendTextWithEmoji(nm, handle, resolveEmojiMap(meta ? meta._emoji : null));
+          appendTextWithEmoji(nm, pname, resolveEmojiMap(meta ? meta._emoji : null));
         } else {
-          nm.textContent = subText(pk);
+          nm.textContent = handleFor(pk);
         }
         nameBox.appendChild(disp); nameBox.appendChild(nm);
         var relRow = document.createElement('div');
@@ -5397,7 +5412,7 @@
         fillProfileName(name, pk);
         var sub = document.createElement('div');
         sub.className = 'dm-preview note-sub';
-        sub.textContent = subText(pk);
+        sub.textContent = handleFor(pk);
         main.appendChild(name); main.appendChild(sub);
         row.appendChild(av); row.appendChild(main);
         row.addEventListener('click', function () { openProfile(pk); profileReturnToList = true; });
