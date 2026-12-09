@@ -752,6 +752,12 @@
               <button class="btn plain small-btn" id="btnCopyNpub" type="button">コピー</button>
             </span>
           </div>
+          <div class="status-row" id="myProfileRow" hidden>
+            <span class="label">プロフィール</span>
+            <span>
+              <button class="btn ghost small-btn" id="btnOpenMyProfile" type="button">プロフィールを開く</button>
+            </span>
+          </div>
         </section>
 
         <!-- 表示 -->
@@ -4783,7 +4789,7 @@
           timelineScrollY = getScrollTop();
         }
         if (name === 'settings' && ['timeline','search','messages','notifications'].indexOf(currentView) !== -1) tabBeforeSettings = currentView;
-        if (name === 'profile' && ['timeline','search','messages','notifications'].indexOf(currentView) !== -1) tabBeforeProfile = currentView;
+        if (name === 'profile' && ['timeline','search','messages','notifications','settings'].indexOf(currentView) !== -1) tabBeforeProfile = currentView;
         currentView = name;
         $('viewTimeline').hidden = name !== 'timeline';
         var vs = $('viewSearch'); if (vs) vs.hidden = name !== 'search';
@@ -4953,11 +4959,13 @@
           var lv = document.createElement('span');
           lv.textContent = meta.lud16 || 'LNURL（lud06）';
           lvWrap.appendChild(lv);
-          var lvZapBtn = document.createElement('button');
-          lvZapBtn.type='button'; lvZapBtn.className='btn small-btn'; lvZapBtn.textContent='⚡ Zap';
-          lvZapBtn.title='このユーザーにZap'; lvZapBtn.setAttribute('aria-label','Zap');
-          (function(panelEl, pubk){ lvZapBtn.addEventListener('click', function(){ handleZapTap(panelEl, {pubkey: pubk, id: null}, lvZapBtn); }); })(profileZapPanel, pk);
-          lvWrap.appendChild(lvZapBtn);
+          if (!isOwnProfile(pk)) {
+            var lvZapBtn = document.createElement('button');
+            lvZapBtn.type='button'; lvZapBtn.className='btn small-btn'; lvZapBtn.textContent='⚡ Zap';
+            lvZapBtn.title='このユーザーにZap'; lvZapBtn.setAttribute('aria-label','Zap');
+            (function(panelEl, pubk){ lvZapBtn.addEventListener('click', function(){ handleZapTap(panelEl, {pubkey: pubk, id: null}, lvZapBtn); }); })(profileZapPanel, pk);
+            lvWrap.appendChild(lvZapBtn);
+          }
           rows.appendChild(profileRow('Lightning', lvWrap));
         }
         var followVal = document.createElement('button');
@@ -5021,13 +5029,16 @@
         followBtn.hidden = true;
         (function (pubk) { followBtn.addEventListener('click', function () { onProfileFollowTap(pubk); }); })(pk);
         actions.appendChild(followBtn);
-        var msgBtn = document.createElement('button');
-        msgBtn.type = 'button'; msgBtn.className = 'btn ghost profile-zap-btn'; msgBtn.textContent = '✉ メッセージを送る';
-        msgBtn.addEventListener('click', function () { openConversationWith(pk); });
-        actions.appendChild(msgBtn);
-        // Profile zap (user tip, no 'e' tag)
+        var ownProfile = isOwnProfile(pk);
+        if (!ownProfile) {
+          var msgBtn = document.createElement('button');
+          msgBtn.type = 'button'; msgBtn.className = 'btn ghost profile-zap-btn'; msgBtn.textContent = '✉ メッセージを送る';
+          msgBtn.addEventListener('click', function () { openConversationWith(pk); });
+          actions.appendChild(msgBtn);
+        }
+        // Profile zap (user tip, no 'e' tag) — not on own profile
         var pzBtn = null;
-        if (meta && (meta.lud16 || meta.lud06)) {
+        if (!ownProfile && meta && (meta.lud16 || meta.lud06)) {
           pzBtn = document.createElement('button');
           pzBtn.type='button'; pzBtn.className='btn profile-zap-btn'; pzBtn.appendChild(document.createTextNode('⚡ ')); appendTextWithEmoji(pzBtn, profileName(pk), profileEmojiMap(pk)); pzBtn.appendChild(document.createTextNode(' さんに Zap'));
           pzBtn.title='Zap'; pzBtn.setAttribute('aria-label','Zap');
@@ -5060,7 +5071,9 @@
         followMsg.id = 'profileFollowMsg';
         followMsg.setAttribute('role', 'status');
         body.appendChild(followMsg);
-        if (meta && (meta.lud16 || meta.lud06)) {
+        if (ownProfile) {
+          body.appendChild(profileZapPanel);
+        } else if (meta && (meta.lud16 || meta.lud06)) {
           body.appendChild(profileZapPanel);
         } else if (meta) {
           var noZap = document.createElement('p');
@@ -6367,11 +6380,19 @@
           $('myNpub').textContent = npub.slice(0, 20) + '…' + npub.slice(-8);
           $('myNpub').title = npub;
           $('myNpubRow').hidden = false;
+          var myProfRow = $('myProfileRow');
+          if (myProfRow) myProfRow.hidden = false;
+          var myProfBtn = $('btnOpenMyProfile');
+          if (myProfBtn) myProfBtn.disabled = false;
           queueProfile(signerInfo.userPubkey);
         } else {
           $('signerStatus').textContent = '未接続';
           $('signerDot').className = 'dot';
           $('myNpubRow').hidden = true;
+          var myProfRow2 = $('myProfileRow');
+          if (myProfRow2) myProfRow2.hidden = true;
+          var myProfBtn2 = $('btnOpenMyProfile');
+          if (myProfBtn2) myProfBtn2.disabled = true;
         }
         var attachBtn = $('btnAttachImage');
         if (attachBtn) { attachBtn.disabled = !connected; attachBtn.title = connected ? '画像を添付' : '画像の添付には署名機（Clave）の接続が必要です'; }
@@ -6654,6 +6675,13 @@
             try { npub = NT.nip19.npubEncode(npub); } catch (e) {}
             copyText(npub, 'npubをコピーしました');
           }
+        });
+        if ($('btnOpenMyProfile')) $('btnOpenMyProfile').addEventListener('click', function () {
+          if (!signerInfo || !signerInfo.userPubkey) {
+            toast('プロフィールを表示するには署名機（Clave）の接続が必要です');
+            return;
+          }
+          openProfile(signerInfo.userPubkey);
         });
 
         $('btnNwcSave').addEventListener('click', saveNwc);
