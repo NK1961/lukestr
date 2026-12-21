@@ -36,7 +36,7 @@
            which the bar adds via its own padding-bottom). Fixed elements
            that float above the bar (compose FAB, toast) offset their
            bottom by this value + the inset. */
-        --tabbar-height: 58px;
+        --tabbar-height: 59px;
         --bg: #ffffff;
         --surface: #ffffff;
         --surface-2: #f2f2f7;
@@ -99,10 +99,15 @@
         /* App shell: the page itself never scrolls. The header stays pinned
            at the top and only .wrap (below) scrolls, so in the iOS
            home-screen (standalone) app the tab bar can never be scrolled
-           or bounced out of view. 100dvh tracks the real visible height;
-           100vh is the fallback for older browsers. */
-        height: 100vh;
-        height: 100dvh;
+           or bounced out of view. The shell is fixed to the viewport edges
+           rather than sized with 100vh/100dvh: in iOS standalone those
+           units come up short by the bottom safe-area inset, which left
+           the tab bar floating one step above the physical bottom edge
+           (and the bar's own safe-area padding then doubled the gap).
+           Fixed inset:0 spans the full layout viewport (viewport-fit=cover),
+           so the last flex child (.bottomnav) sits flush at the bottom. */
+        position: fixed;
+        top: 0; right: 0; bottom: 0; left: 0;
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -141,8 +146,10 @@
          overlaps content. padding-bottom absorbs the home-indicator
          safe area; the bar's background fills that inset area. */
       .bottomnav {
-        position: relative; flex: none; z-index: 40;
-        padding-bottom: env(safe-area-inset-bottom, 0px);
+        position: relative; flex: none; z-index: 40; margin: 0;
+        /* Icons sit above the home indicator; the bar's background fills
+           the inset area down to the physical bottom edge. */
+        padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
         background: var(--surface); border-top: 1px solid var(--line);
       }
       .bottomnav-inner { max-width: 680px; margin: 0 auto; padding: 8px 14px; display: flex; gap: 4px; align-items: center; }
@@ -268,7 +275,7 @@
       /* floating compose button (feed screens only) — floats above the
          bottom tab bar: tab-bar height + safe-area inset + margin */
       .fab-compose {
-        position: fixed; right: 18px; bottom: calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + 16px); z-index: 45;
+        position: fixed; right: 18px; bottom: calc(var(--tabbar-height) + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) + 16px); z-index: 45;
         width: 58px; height: 58px; min-height: 58px; border-radius: 50%;
         border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
         display: flex; align-items: center; justify-content: center; cursor: pointer;
@@ -514,7 +521,7 @@
       .channel-search-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; min-width: 0; text-align: left; width: 100%; background: var(--surface); cursor: pointer; }
       .channel-search-item:hover { border-color: var(--accent); }
       #toast {
-        position: fixed; left: 50%; bottom: calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px) + 16px); transform: translateX(-50%) translateY(20px);
+        position: fixed; left: 50%; bottom: calc(var(--tabbar-height) + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) + 16px); transform: translateX(-50%) translateY(20px);
         background: var(--ink); color: var(--bg); padding: 10px 18px; border-radius: 999px;
         font-size: 13.5px; font-weight: 500; opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s;
         max-width: calc(100vw - 32px); text-align: center; z-index: 50; box-shadow: 0 4px 18px rgba(0,0,0,.25);
@@ -760,20 +767,41 @@
         height: 124px;
         background: linear-gradient(135deg, #7b2ff7, #4c1d95 55%, #1e1b4b);
       }
+      /* Avatar row (avatar left, action buttons right) with the name
+         block BELOW it at full content width. The display name must not
+         share a flex row with the avatar/buttons: it also carries the
+         .note-name class (so profile updates find it), whose timeline
+         rules cap it at max-width:52% — inside the old shrink-to-fit
+         column that squeezed it to ~4 characters per line. */
       .profile-head {
-        order: 1; flex-direction: column; align-items: flex-start; gap: 0;
+        order: 1; flex-direction: column; align-items: stretch; gap: 0;
+        width: 100%; min-width: 0;
         margin-top: -42px; position: relative; z-index: 1;
+      }
+      .profile-top-row {
+        display: flex; align-items: flex-end; gap: 10px;
+        width: 100%; min-width: 0;
       }
       .profile-avatar {
         width: 84px; height: 84px; font-size: 34px;
         border: 4px solid var(--bg);
       }
-      .profile-head > div { margin-top: 10px; }
-      .profile-display { font-size: calc(22px * var(--text-scale)); font-weight: 800; letter-spacing: -.01em; }
-      .profile-name { font-size: calc(15px * var(--text-scale)); margin-top: 1px; }
+      .profile-namebox { margin-top: 10px; width: 100%; min-width: 0; }
+      .profile-display {
+        font-size: calc(22px * var(--text-scale)); font-weight: 800; letter-spacing: -.01em;
+        /* Neutralize the .note-name timeline constraints (52% cap,
+           nowrap/ellipsis): full width, wrap only past the screen edge. */
+        max-width: none; flex: none; white-space: normal;
+        overflow: visible; text-overflow: clip; cursor: default;
+        word-break: normal; overflow-wrap: break-word;
+      }
+      .profile-name {
+        font-size: calc(15px * var(--text-scale)); margin-top: 1px;
+        max-width: none; width: 100%;
+      }
       .follows-you-chip { background: var(--surface-2); border: 0; color: var(--muted); }
-      .profile-about { order: 2; margin-top: 10px; line-height: 1.6; }
-      .profile-stats-row { order: 3; display: flex; gap: 24px; margin-top: 12px; flex-wrap: wrap; }
+      .profile-about { order: 2; margin-top: 10px; line-height: 1.6; width: 100%; min-width: 0; }
+      .profile-stats-row { order: 3; display: flex; gap: 24px; margin-top: 12px; flex-wrap: wrap; width: 100%; min-width: 0; }
       .profile-stat-btn {
         display: inline-flex; align-items: baseline; gap: 6px;
         background: none; border: 0; border-radius: 8px;
@@ -784,11 +812,21 @@
       .profile-stat-label { color: var(--muted); font-size: calc(14px * var(--text-scale)); }
       .profile-stat-btn:hover { text-decoration: none; }
       .profile-stat-btn:hover .profile-stat-num { text-decoration: underline; }
-      .profile-actions { order: 4; margin-top: 14px; gap: 10px; }
-      .profile-follow-confirm {
-        order: 5; border: 0; background: var(--surface-2); color: var(--ink); border-radius: 14px;
+      /* Action buttons live in the avatar row, right-aligned (Damus-style);
+         compact pills so follow + message + zap fit beside the avatar. */
+      .profile-actions {
+        margin: 0 0 4px auto; gap: 8px; flex-wrap: wrap;
+        justify-content: flex-end; align-items: center; min-width: 0;
       }
-      #profileFollowMsg { order: 6; }
+      .profile-actions .btn {
+        padding: 6px 14px; min-height: 38px; white-space: nowrap;
+        font-size: calc(14px * var(--text-scale));
+      }
+      .profile-actions .profile-follow-btn { min-width: 0; }
+      .profile-actions .profile-msg-btn { padding: 6px 12px; }
+      .profile-follow-confirm {
+        border: 0; background: var(--surface-2); color: var(--ink); border-radius: 14px;
+      }
       .profile-rows { order: 7; margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
       .profile-row { padding: 5px 0; }
       .profile-row a { color: var(--accent); text-decoration: none; }
@@ -5212,7 +5250,11 @@
         var av = document.createElement('div');
         av.className = 'avatar profile-avatar';
         fillAvatar(av, pk);
+        var topRow = document.createElement('div');
+        topRow.className = 'profile-top-row';
+        topRow.appendChild(av);
         var nameBox = document.createElement('div');
+        nameBox.className = 'profile-namebox';
         nameBox.style.minWidth = '0';
         var disp = document.createElement('div');
         disp.className = 'profile-display note-name';
@@ -5243,7 +5285,7 @@
         fyChip.hidden = !(profileFollowsYou === true && profileFollowsYouFor === pk);
         relRow.appendChild(fyChip);
         nameBox.appendChild(relRow);
-        head.appendChild(av); head.appendChild(nameBox);
+        head.appendChild(topRow); head.appendChild(nameBox);
         body.appendChild(head);
 
         if (meta && meta.about) {
@@ -5367,7 +5409,8 @@
         var ownProfile = isOwnProfile(pk);
         if (!ownProfile) {
           var msgBtn = document.createElement('button');
-          msgBtn.type = 'button'; msgBtn.className = 'btn ghost profile-zap-btn'; msgBtn.textContent = '✉ メッセージを送る';
+          msgBtn.type = 'button'; msgBtn.className = 'btn ghost profile-msg-btn'; msgBtn.textContent = '✉';
+          msgBtn.title = 'メッセージを送る'; msgBtn.setAttribute('aria-label', 'メッセージを送る');
           msgBtn.addEventListener('click', function () { openConversationWith(pk); });
           actions.appendChild(msgBtn);
         }
@@ -5375,12 +5418,12 @@
         var pzBtn = null;
         if (!ownProfile && meta && (meta.lud16 || meta.lud06)) {
           pzBtn = document.createElement('button');
-          pzBtn.type='button'; pzBtn.className='btn profile-zap-btn'; pzBtn.appendChild(document.createTextNode('⚡ ')); appendTextWithEmoji(pzBtn, profileName(pk), profileEmojiMap(pk)); pzBtn.appendChild(document.createTextNode(' さんに Zap'));
-          pzBtn.title='Zap'; pzBtn.setAttribute('aria-label','Zap');
+          pzBtn.type='button'; pzBtn.className='btn profile-zap-btn'; pzBtn.textContent='⚡ Zap';
+          pzBtn.title='このユーザーにZap'; pzBtn.setAttribute('aria-label', profileName(pk) + ' さんに Zap');
           (function(panelEl, pubk){ pzBtn.addEventListener('click', function(){ handleZapTap(panelEl, {pubkey: pubk, id: null}, pzBtn); }); })(profileZapPanel, pk);
           actions.appendChild(pzBtn);
         }
-        body.appendChild(actions);
+        topRow.appendChild(actions);
         // Unfollow confirmation (in-page UI; the native dialog is unavailable in the app shell)
         var confirmBox = document.createElement('div');
         confirmBox.className = 'profile-follow-confirm';
@@ -5400,23 +5443,23 @@
         confirmNo.addEventListener('click', function () { profileUnfollowConfirmFor = null; var cb = $('profileFollowConfirm'); if (cb) cb.hidden = true; });
         confirmRow.appendChild(confirmYes); confirmRow.appendChild(confirmNo);
         confirmBox.appendChild(confirmRow);
-        body.appendChild(confirmBox);
+        head.appendChild(confirmBox);
         var followMsg = document.createElement('p');
         followMsg.className = 'msg';
         followMsg.id = 'profileFollowMsg';
         followMsg.setAttribute('role', 'status');
-        body.appendChild(followMsg);
+        head.appendChild(followMsg);
         if (ownProfile) {
-          body.appendChild(profileZapPanel);
+          head.appendChild(profileZapPanel);
         } else if (meta && (meta.lud16 || meta.lud06)) {
-          body.appendChild(profileZapPanel);
+          head.appendChild(profileZapPanel);
         } else if (meta) {
           var noZap = document.createElement('p');
           noZap.className='small muted'; noZap.textContent='Lightningアドレスがないため、このユーザーにはZapできません。';
           body.appendChild(noZap);
-          body.appendChild(profileZapPanel);
+          head.appendChild(profileZapPanel);
         } else {
-          body.appendChild(profileZapPanel);
+          head.appendChild(profileZapPanel);
         }
         updateProfileFollowUI();
       }
