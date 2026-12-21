@@ -7,7 +7,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
     <link rel="manifest" href="manifest.webmanifest" />
-    <meta name="theme-color" content="#6d28d9" />
+    <meta name="theme-color" content="#000000" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -37,42 +37,54 @@
            that float above the bar (compose FAB, toast) offset their
            bottom by this value + the inset. */
         --tabbar-height: 58px;
-        --bg: #f2f3f3;
+        --bg: #ffffff;
         --surface: #ffffff;
-        --surface-2: #eceeed;
-        --ink: #1a1c1e;
-        --muted: #5f666d;
-        --line: #d8dad7;
-        --accent: #0d6e6a;
-        --accent-strong: #0a5955;
+        --surface-2: #f2f2f7;
+        --ink: #000000;
+        --muted: #76767c;
+        --line: rgba(0, 0, 0, .12);
+        --accent: #7b2ff7;
+        --accent-strong: #6418cc;
         --accent-ink: #ffffff;
-        --accent-soft: #e0efed;
-        --warn-bg: #fdf6df;
-        --warn-line: #dfc26a;
-        --warn-ink: #66500d;
-        --danger: #b3261e;
-        --danger-soft: #fbeae8;
-        --ok: #2e8b57;
+        --accent-soft: rgba(123, 47, 247, .09);
+        --warn-bg: #f2f2f7;
+        --warn-line: rgba(0, 0, 0, .12);
+        --warn-ink: #5c5c62;
+        --danger: #d70015;
+        --danger-soft: rgba(215, 0, 21, .08);
+        --ok: #248a3d;
+        --field: #f2f2f7;
+        --sheet: #ffffff;
+        --quote-bg: #f7f7fa;
+        --toast-bg: #1c1c1e;
+        --toast-ink: #ffffff;
+        --repost: #248a3d;
         --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #121416;
-          --surface: #1c1f22;
-          --surface-2: #26292d;
-          --ink: #eceff0;
-          --muted: #9aa3a9;
-          --line: #34393f;
-          --accent: #45b8b2;
-          --accent-strong: #6ccac5;
-          --accent-ink: #08211f;
-          --accent-soft: #173936;
-          --warn-bg: #37300f;
-          --warn-line: #8a742a;
-          --warn-ink: #ecd28a;
-          --danger: #f0928a;
-          --danger-soft: #40201e;
-          --ok: #5cc48a;
+          --bg: #000000;
+          --surface: #111111;
+          --surface-2: #1c1c1e;
+          --ink: #ffffff;
+          --muted: #98989f;
+          --line: rgba(255, 255, 255, .14);
+          --accent: #9d6bff;
+          --accent-strong: #7b2ff7;
+          --accent-ink: #ffffff;
+          --accent-soft: rgba(139, 92, 246, .18);
+          --warn-bg: #1c1c1e;
+          --warn-line: rgba(255, 255, 255, .14);
+          --warn-ink: #c7c7cc;
+          --danger: #ff6961;
+          --danger-soft: rgba(255, 69, 58, .14);
+          --ok: #30d158;
+          --field: #1c1c1e;
+          --sheet: #1c1c1e;
+          --quote-bg: #141416;
+          --toast-bg: #2c2c2e;
+          --toast-ink: #ffffff;
+          --repost: #30d158;
         }
       }
       * { box-sizing: border-box; }
@@ -509,6 +521,311 @@
       }
       #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
       [hidden] { display: none !important; }
+      /* ============================================================
+         Damus-style theme (visual only): black/white flat lists,
+         hairline separators, purple accent. Layout inspiration
+         only — no Damus name, logo, or assets.
+         ============================================================ */
+      html { background: var(--bg); }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+      }
+      ::selection { background: var(--accent-soft); }
+      button, [role="button"], a, summary { -webkit-tap-highlight-color: transparent; }
+      .nav-btn:focus, .gear-btn:focus { background: transparent; outline: none; }
+      .nav-btn:focus-visible, .gear-btn:focus-visible {
+        outline: 2px solid var(--accent); outline-offset: -2px;
+      }
+      .wrap { padding: 0 0 56px; }
+
+      /* chrome */
+      .topnav { background: var(--bg); }
+      .topnav-inner { padding: 10px 16px; }
+      .app-title { font-size: calc(18px * var(--text-scale)); font-weight: 800; letter-spacing: -.01em; }
+      .gear-btn { color: var(--muted); border-radius: 50%; }
+      .gear-btn[aria-selected="true"] { background: transparent; color: var(--accent); }
+      .bottomnav { background: var(--bg); }
+      .bottomnav-inner { padding: 6px 8px; gap: 2px; }
+      .nav-btn {
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+        border-radius: 12px; padding: 4px 2px; min-height: 46px;
+        font-size: 11px; font-weight: 500; color: var(--muted);
+      }
+      .nav-btn svg { width: 23px; height: 23px; display: block; }
+      .nav-btn[aria-selected="true"] { background: transparent; color: var(--accent); font-weight: 700; }
+      .tab-badge {
+        position: absolute; top: 1px; right: calc(50% - 24px);
+        margin-left: 0; vertical-align: 0;
+      }
+      @media (min-width: 700px) {
+        .wrap, .topnav-inner, .bottomnav-inner {
+          border-left: 1px solid var(--line); border-right: 1px solid var(--line);
+        }
+      }
+      .fab-compose {
+        background: var(--accent-strong); border-color: transparent; color: #fff;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+      }
+      .fab-compose:hover { background: var(--accent); border-color: transparent; }
+
+      /* flat sections instead of boxed cards */
+      .card {
+        background: transparent; border: 0; border-bottom: 1px solid var(--line);
+        border-radius: 0; padding: 16px; margin-bottom: 0;
+      }
+      .card h2 { font-size: calc(17px * var(--text-scale)); font-weight: 800; letter-spacing: -.01em; }
+      #viewSettings .card h2, #profileNotesCard h2 {
+        font-size: calc(13px * var(--text-scale)); font-weight: 700;
+        color: var(--muted); letter-spacing: .06em;
+      }
+      .feed-head h2 { font-size: calc(17px * var(--text-scale)); }
+      .back-row { padding: 12px 16px 0; margin-bottom: 4px; }
+      .empty-note { padding: 32px 16px 24px; }
+
+      /* buttons: purple pill primary, outlined pill secondary */
+      .btn {
+        border-radius: 999px; border-color: transparent;
+        background: var(--accent-strong); color: #fff; padding: 8px 20px;
+      }
+      .btn:hover { background: var(--accent); border-color: transparent; }
+      .btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+      .btn.ghost:hover { background: var(--surface-2); }
+      .btn.plain { background: transparent; color: var(--ink); border-color: var(--line); }
+      .btn.plain:hover { background: var(--surface-2); }
+      .btn.danger { background: transparent; color: var(--danger); border-color: var(--danger); }
+      .btn.danger:hover { background: var(--danger-soft); }
+      .btn.small-btn { border-radius: 999px; padding: 4px 14px; }
+
+      /* fields */
+      textarea, input[type="text"], input[type="password"], input[type="number"],
+      select.history-select {
+        background: var(--field); border: 1px solid transparent; border-radius: 12px;
+      }
+      textarea:focus, input:focus, select.history-select:focus {
+        outline: none; border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-soft);
+      }
+      textarea[readonly] { background: var(--field); }
+      .warn { background: var(--surface-2); border: 0; border-radius: 12px; color: var(--ink); }
+      .warn strong { color: var(--accent); }
+
+      /* segmented controls */
+      .tabs, .feed-tabs, .reply-toggle {
+        background: var(--surface-2); border-radius: 999px; padding: 3px;
+      }
+      .tabs button, .feed-tabs button, .reply-toggle button { border-radius: 999px; }
+      .tabs button[aria-selected="true"], .feed-tabs button[aria-selected="true"],
+      .reply-toggle button[aria-pressed="true"] {
+        background: var(--accent-strong); color: #fff; box-shadow: none;
+      }
+
+      /* compose sheet */
+      #composeCard {
+        background: var(--sheet); border: 1px solid var(--line); border-radius: 18px;
+        margin: 12px; padding: 16px;
+      }
+
+      /* ---- timeline notes: flat, hairline-separated, full-bleed ---- */
+      .note {
+        border-top: 1px solid var(--line); padding: 12px 16px; margin: 0 -16px;
+      }
+      .note:first-of-type { border-top: 0; }
+      .note-head { align-items: flex-start; gap: 10px; }
+      .avatar {
+        width: 44px; height: 44px; font-size: 18px; color: #fff;
+        background: linear-gradient(135deg, #8b5cf6, #6d28d9);
+      }
+      .note-meta {
+        display: flex; align-items: baseline; gap: 5px; min-width: 0;
+        padding-top: 1px; line-height: 1.4;
+      }
+      .note-name {
+        font-size: calc(15px * var(--text-scale)); font-weight: 700;
+        flex: 0 1 auto; min-width: 0; max-width: 52%;
+      }
+      .note-sub {
+        font-size: calc(14px * var(--text-scale)); color: var(--muted);
+        flex: 0 1 auto; min-width: 0;
+      }
+      .note-time { font-size: calc(14px * var(--text-scale)); color: var(--muted); flex: none; }
+      /* content column indented past the avatar, Damus-style */
+      .note-inner > .note-body, .note-inner > .note-quote, .note-inner > .note-foot,
+      .note-inner > .reply-context, .note-inner > .channel-badge { margin-left: 54px; }
+      .note-body { margin: 2px 0 0; line-height: 1.6; }
+      .note-body a { color: var(--accent); text-decoration: none; }
+      .note-text-wrap.is-collapsed::after {
+        background: linear-gradient(to bottom, transparent, var(--bg));
+      }
+      .note-expand-btn {
+        border: 0; background: transparent; color: var(--accent);
+        padding: 6px 8px 6px 0; margin-top: 2px; font-weight: 600;
+      }
+      .note-expand-btn:hover { border: 0; background: transparent; text-decoration: underline; }
+      .note-img { border-radius: 12px; border: 1px solid var(--line); }
+      .ref-chip { border-radius: 6px; }
+
+      /* action row: borderless gray icons, evenly spread */
+      .note-actions {
+        justify-content: space-between; gap: 2px; margin-top: 4px; flex-wrap: nowrap;
+      }
+      .act-btn {
+        border: 0; background: transparent; color: var(--muted);
+        border-radius: 999px; padding: 6px 8px; min-width: 44px; min-height: 40px;
+      }
+      .note-actions > :first-child { margin-left: -8px; }
+      .act-btn:hover:not(:disabled) { border: 0; color: var(--accent); }
+      .act-btn.done { color: var(--accent); border: 0; background: transparent; font-weight: 700; }
+      .act-btn[data-action="repost"].done { color: var(--repost); }
+      .act-count { font-weight: 500; }
+      .zap-total { padding: 6px 8px; }
+      .zap-flash { border: 0 !important; }
+
+      /* reply / repost context headers, aligned to the content column */
+      .reply-context {
+        display: flex; align-items: baseline; gap: 6px;
+        border: 0; background: transparent; border-radius: 0;
+        padding: 0; margin-bottom: 4px;
+        font-size: calc(13px * var(--text-scale)); color: var(--muted);
+      }
+      .reply-context .rc-label {
+        color: var(--muted); font-weight: 600; flex: 0 1 auto;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .reply-context .rc-snippet {
+        display: block; flex: 1 1 auto; min-width: 0; margin-top: 0;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .repost-banner {
+        margin-left: 54px; margin-bottom: 4px; font-weight: 500;
+        font-size: calc(13px * var(--text-scale)); color: var(--muted);
+      }
+      .repost-banner .rp-icon { color: var(--muted); }
+      .repost-original { border: 0; border-radius: 0; padding: 0; background: transparent; }
+      .repost-placeholder {
+        margin-left: 54px; border: 0; border-radius: 12px; background: var(--surface-2);
+      }
+      .channel-badge { background: var(--surface-2); border: 0; margin-bottom: 6px; }
+      .channel-badge .ch-name { color: var(--ink); }
+      .channel-badge .ch-fallback { background: var(--accent-strong); color: #fff; }
+
+      /* quote cards stay boxed, subtle */
+      .quoted-card {
+        border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px;
+        margin-top: 10px; background: var(--quote-bg);
+      }
+      .quoted-card .avatar { width: 32px; height: 32px; font-size: 13px; }
+      .quoted-card .note-name { font-size: calc(14px * var(--text-scale)); }
+      .quoted-card .note-sub, .quoted-card .note-time { font-size: calc(13px * var(--text-scale)); }
+      .quoted-card .note-body { margin: 2px 0 0 40px; }
+      .quoted-loading {
+        border: 1px solid var(--line); border-radius: 14px; background: var(--quote-bg);
+      }
+
+      /* content warning */
+      .cw-badge { background: var(--surface-2); border: 0; color: var(--muted); }
+      .cw-gate { border: 0; background: var(--surface-2); border-radius: 12px; color: var(--ink); }
+      .cw-gate-reason { color: var(--muted); }
+      .cw-reveal-btn { background: transparent; }
+
+      /* inline panels (reply / zap) */
+      .panel-box {
+        border: 0; background: var(--surface-2); border-radius: 14px;
+        padding: 12px; margin-top: 8px;
+      }
+      .zap-amt { border-color: var(--line); background: transparent; }
+      .zap-amt[aria-pressed="true"] {
+        border-color: var(--accent-strong); background: var(--accent-strong); color: #fff;
+      }
+      .invoice-box { background: var(--field); border-radius: 12px; }
+      .thumb-item img { border-radius: 12px; }
+      .thumb-remove { background: var(--sheet); }
+
+      /* thread */
+      .thread-main-wrap {
+        border: 0; border-radius: 0; padding: 0; background: transparent; margin-bottom: 0;
+      }
+      .thread-main-wrap .note { border-top: 0; }
+      .thread-main-wrap .note-body { font-size: calc(17px * var(--text-scale)); line-height: 1.65; }
+      .thread-section-label {
+        font-size: calc(13px * var(--text-scale)); letter-spacing: .06em; margin: 16px 0 0;
+      }
+
+      /* ---- profile ---- */
+      #profileCard { padding: 0 0 16px; }
+      #profileCardBody { display: flex; flex-direction: column; padding: 0 16px; }
+      #profileCardBody > * { order: 8; }
+      .profile-banner { order: 0; margin: 0 -16px; }
+      .profile-banner img { height: 150px; border-radius: 0; }
+      .profile-banner-empty {
+        height: 124px;
+        background: linear-gradient(135deg, #7b2ff7, #4c1d95 55%, #1e1b4b);
+      }
+      .profile-head {
+        order: 1; flex-direction: column; align-items: flex-start; gap: 0;
+        margin-top: -42px; position: relative; z-index: 1;
+      }
+      .profile-avatar {
+        width: 84px; height: 84px; font-size: 34px;
+        border: 4px solid var(--bg);
+      }
+      .profile-head > div { margin-top: 10px; }
+      .profile-display { font-size: calc(22px * var(--text-scale)); font-weight: 800; letter-spacing: -.01em; }
+      .profile-name { font-size: calc(15px * var(--text-scale)); margin-top: 1px; }
+      .follows-you-chip { background: var(--surface-2); border: 0; color: var(--muted); }
+      .profile-about { order: 2; margin-top: 10px; line-height: 1.6; }
+      .profile-stats-row { order: 3; display: flex; gap: 24px; margin-top: 12px; flex-wrap: wrap; }
+      .profile-stat-btn {
+        display: inline-flex; align-items: baseline; gap: 6px;
+        background: none; border: 0; border-radius: 8px;
+        padding: 6px 2px; margin: -6px 0; min-height: 40px;
+        color: var(--ink); font-weight: 400; cursor: pointer;
+      }
+      .profile-stat-num { font-weight: 700; font-size: calc(16px * var(--text-scale)); color: var(--ink); }
+      .profile-stat-label { color: var(--muted); font-size: calc(14px * var(--text-scale)); }
+      .profile-stat-btn:hover { text-decoration: none; }
+      .profile-stat-btn:hover .profile-stat-num { text-decoration: underline; }
+      .profile-actions { order: 4; margin-top: 14px; gap: 10px; }
+      .profile-follow-confirm {
+        order: 5; border: 0; background: var(--surface-2); color: var(--ink); border-radius: 14px;
+      }
+      #profileFollowMsg { order: 6; }
+      .profile-rows { order: 7; margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
+      .profile-row { padding: 5px 0; }
+      .profile-row a { color: var(--accent); text-decoration: none; }
+      #profileNotesCard { padding-top: 14px; }
+
+      /* ---- lists: DM / notifications / user lists ---- */
+      .dm-row, .notif-row {
+        padding: 12px 16px; margin: 0 -16px;
+        border-top: 0; border-bottom: 1px solid var(--line); gap: 10px;
+      }
+      .dm-row:first-of-type, .notif-row:first-of-type { border-top: 0; }
+      .dm-name { font-size: calc(15px * var(--text-scale)); }
+      .notif-label { color: var(--accent); font-weight: 600; }
+      .chat-msg { border-radius: 18px; }
+      .chat-msg.mine { background: var(--accent-strong); color: #fff; border-bottom-right-radius: 4px; }
+      .chat-msg.theirs { background: var(--surface-2); border-bottom-left-radius: 4px; }
+
+      /* channels / relay lists */
+      .channel-item, .channel-search-item {
+        border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+        padding: 10px 2px; background: transparent;
+      }
+      .channel-search-item:hover { border-color: var(--line); }
+      .channel-list, .channel-search-results { gap: 0; }
+      .channel-item .ch-item-fallback { background: var(--accent-soft); color: var(--accent); }
+
+      /* settings rows */
+      .status-row { padding: 9px 0; }
+      .status-row + .status-row { border-top: 1px solid var(--line); }
+      .font-preview { background: var(--surface-2); border: 0; border-radius: 12px; }
+      details.relay-details summary { color: var(--accent); }
+
+      /* toast: dark pill in both themes */
+      #toast {
+        background: var(--toast-bg); color: var(--toast-ink);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, .35);
+      }
     </style>
   </head>
   <body>
@@ -978,10 +1295,10 @@
 
     <nav class="bottomnav" aria-label="画面切り替え">
       <div class="bottomnav-inner">
-        <button type="button" class="nav-btn" id="navTimeline" aria-selected="true">フォロー中</button>
-        <button type="button" class="nav-btn" id="navSearch" aria-selected="false">検索</button>
-        <button type="button" class="nav-btn" id="navMessages" aria-selected="false">メッセージ</button>
-        <button type="button" class="nav-btn" id="navNotifications" aria-selected="false">通知<span class="tab-badge" id="notifBadge" hidden>0</span></button>
+        <button type="button" class="nav-btn" id="navTimeline" aria-selected="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg><span>フォロー中</span></button>
+        <button type="button" class="nav-btn" id="navSearch" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><span>検索</span></button>
+        <button type="button" class="nav-btn" id="navMessages" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg><span>メッセージ</span></button>
+        <button type="button" class="nav-btn" id="navNotifications" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/></svg><span>通知</span><span class="tab-badge" id="notifBadge" hidden>0</span></button>
       </div>
     </nav>
 
@@ -2150,14 +2467,13 @@
         var sub = document.createElement('div');
         sub.className = 'note-sub';
         sub.textContent = handleFor(original.pubkey);
-        meta.appendChild(name); meta.appendChild(sub);
-        var time = document.createElement('div');
+        var time = document.createElement('span');
         time.className = 'note-time';
-        time.textContent = formatTime(original.created_at);
+        time.textContent = '· ' + formatTime(original.created_at);
+        meta.appendChild(name); meta.appendChild(sub); meta.appendChild(time);
         head.appendChild(av); head.appendChild(meta);
         var qBadge = cwBadge(original);
         if (qBadge) head.appendChild(qBadge);
-        head.appendChild(time);
         var body = document.createElement('div');
         body.className = 'note-body';
         var txt = original.content || '';
@@ -2221,14 +2537,13 @@
         var sub = document.createElement('div');
         sub.className = 'note-sub';
         sub.textContent = handleFor(ev.pubkey);
-        meta.appendChild(name); meta.appendChild(sub);
-        var time = document.createElement('div');
+        var time = document.createElement('span');
         time.className = 'note-time';
-        time.textContent = formatTime(ev.created_at);
+        time.textContent = '· ' + formatTime(ev.created_at);
+        meta.appendChild(name); meta.appendChild(sub); meta.appendChild(time);
         head.appendChild(av); head.appendChild(meta);
         var badge = cwBadge(ev);
         if (badge) head.appendChild(badge);
-        head.appendChild(time);
         return head;
       }
 
@@ -2409,6 +2724,7 @@
       /* ---------- note actions (like / repost / reply / zap) ---------- */
       function buildActions(ev) {
         var foot = document.createElement('div');
+        foot.className = 'note-foot';
         var actions = document.createElement('div');
         actions.className = 'note-actions';
         actions.dataset.noteId = ev.id;
@@ -3649,6 +3965,7 @@
       function buildInnerNote(ev, opts) {
         var fullText = !!(opts && opts.fullText);
         var wrap = document.createElement('div');
+        wrap.className = 'note-inner';
         var isChannel = ev.kind === 42;
         if (isChannel) {
           var chId = getChannelIdForEvent(ev);
@@ -3702,6 +4019,7 @@
         });
         wrap.appendChild(body);
         var quoteHolder = document.createElement('div');
+        quoteHolder.className = 'note-quote';
         wrap.appendChild(quoteHolder);
         attachQuoteCards(quoteHolder, ev);
         wrap.appendChild(buildActions(ev));
@@ -4874,18 +5192,20 @@
       function renderProfileCard(pk, meta) {
         var body = $('profileCardBody');
         body.textContent = '';
+        var bw = document.createElement('div');
+        bw.className = 'profile-banner';
         if (meta && meta.banner && /^https?:\/\//.test(meta.banner)) {
-          var bw = document.createElement('div');
-          bw.className = 'profile-banner';
           var bimg = document.createElement('img');
           bimg.src = meta.banner;
           bimg.alt = '';
           bimg.loading = 'lazy';
           bimg.referrerPolicy = 'no-referrer';
-          bimg.addEventListener('error', function () { bw.remove(); });
+          bimg.addEventListener('error', function () { bw.classList.add('profile-banner-empty'); bimg.remove(); });
           bw.appendChild(bimg);
-          body.appendChild(bw);
+        } else {
+          bw.classList.add('profile-banner-empty');
         }
+        body.appendChild(bw);
         var head = document.createElement('div');
         head.className = 'profile-head js-author-scope';
         head.dataset.pubkey = pk;
@@ -4968,22 +5288,37 @@
           }
           rows.appendChild(profileRow('Lightning', lvWrap));
         }
+        var statsRow = document.createElement('div');
+        statsRow.className = 'profile-stats-row';
         var followVal = document.createElement('button');
         followVal.type = 'button';
         followVal.className = 'profile-stat-btn';
-        followVal.id = 'profileFollowCount';
-        followVal.textContent = '読み込み中…';
         followVal.title = 'フォロー中の一覧を表示';
+        var followNum = document.createElement('span');
+        followNum.className = 'profile-stat-num';
+        followNum.id = 'profileFollowCount';
+        followNum.textContent = '読み込み中…';
+        var followLab = document.createElement('span');
+        followLab.className = 'profile-stat-label';
+        followLab.textContent = 'フォロー中';
+        followVal.appendChild(followNum); followVal.appendChild(followLab);
         (function (pubk) { followVal.addEventListener('click', function () { openUserList(pubk, 'following'); }); })(pk);
-        rows.appendChild(profileRow('フォロー中', followVal));
+        statsRow.appendChild(followVal);
         var followerVal = document.createElement('button');
         followerVal.type = 'button';
         followerVal.className = 'profile-stat-btn';
-        followerVal.id = 'profileFollowerCount';
-        followerVal.textContent = '読み込み中…';
         followerVal.title = 'フォロワーの一覧を表示';
+        var followerNum = document.createElement('span');
+        followerNum.className = 'profile-stat-num';
+        followerNum.id = 'profileFollowerCount';
+        followerNum.textContent = '読み込み中…';
+        var followerLab = document.createElement('span');
+        followerLab.className = 'profile-stat-label';
+        followerLab.textContent = 'フォロワー';
+        followerVal.appendChild(followerNum); followerVal.appendChild(followerLab);
         (function (pubk) { followerVal.addEventListener('click', function () { openUserList(pubk, 'followers'); }); })(pk);
-        rows.appendChild(profileRow('フォロワー', followerVal));
+        statsRow.appendChild(followerVal);
+        body.appendChild(statsRow);
         var relayWrap = document.createElement('span');
         var relayVal = document.createElement('span');
         relayVal.id = 'profileRelayCount';
