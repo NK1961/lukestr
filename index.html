@@ -29,14 +29,88 @@
         } catch (e) { /* storage unavailable: keep the CSS default (100%) */ }
       })();
     </script>
+    <script>
+      /* App-shell height (--app-height), set before first paint and kept
+         current on resize/rotation.
+         Why not just position:fixed; inset:0 on body? In the iOS
+         home-screen (standalone) app with viewport-fit=cover and
+         black-translucent status bar, WebKit reports a layout viewport
+         that is short by exactly env(safe-area-inset-top): on the
+         owner's iPhone (402x874pt, top inset 62pt) the shell ended at
+         812pt, leaving the tab bar floating 62pt above the physical
+         bottom edge with a blank strip below it. The web view itself
+         covers the full screen, so sizing the shell to the physical
+         height renders (and hit-tests) into that strip.
+         Compensation is applied only in iOS standalone and only when
+         innerHeight + safe-area-inset-top lands on the physical screen
+         height (the bug's signature, within 2px): if a future iOS
+         reports the full height already, or the window is split/resized
+         so the sum does not reach the screen height, the shell simply
+         uses innerHeight. Everywhere else (browser tab, Muse Space
+         preview) --app-height is exactly innerHeight, i.e. flush. */
+      (function () {
+        function safeAreaTop() {
+          try {
+            var probe = document.createElement('div');
+            probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top, 0px);';
+            document.documentElement.appendChild(probe);
+            var v = parseFloat(window.getComputedStyle(probe).paddingTop) || 0;
+            probe.remove();
+            return v;
+          } catch (e) { return 0; }
+        }
+        function isIOSStandalone() {
+          if (window.navigator.standalone === true) return true;
+          var standalone = false;
+          try { standalone = window.matchMedia('(display-mode: standalone)').matches; } catch (e) { /* ignore */ }
+          if (!standalone) return false;
+          var ua = window.navigator.userAgent || '';
+          return /iPad|iPhone|iPod/.test(ua) ||
+            (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
+        }
+        function updateAppHeight() {
+          var h = window.innerHeight;
+          if (isIOSStandalone()) {
+            var sat = safeAreaTop();
+            if (sat > 0) {
+              var sw = window.screen.width, sh = window.screen.height;
+              /* Physical screen height in the current orientation,
+                 whichever way screen.width/height are reported. */
+              var physical = (window.innerWidth <= window.innerHeight)
+                ? Math.max(sw, sh) : Math.min(sw, sh);
+              if (Math.abs(h + sat - physical) <= 2) h = physical;
+            }
+          }
+          document.documentElement.style.setProperty('--app-height', h + 'px');
+        }
+        var queued = false;
+        function queueUpdate() {
+          if (queued) return;
+          queued = true;
+          window.requestAnimationFrame(function () { queued = false; updateAppHeight(); });
+        }
+        updateAppHeight();
+        /* Re-check once parsing/loading settles and on standalone resume,
+           in case the safe-area inset was not resolvable in <head>. */
+        document.addEventListener('DOMContentLoaded', queueUpdate);
+        window.addEventListener('load', queueUpdate);
+        window.addEventListener('pageshow', queueUpdate);
+        window.addEventListener('resize', queueUpdate);
+        window.addEventListener('orientationchange', queueUpdate);
+        if (window.visualViewport) window.visualViewport.addEventListener('resize', queueUpdate);
+      })();
+    </script>
     <style>
       :root {
         --text-scale: 1;
-        /* Bottom tab bar content height (excludes the safe-area inset,
-           which the bar adds via its own padding-bottom). Fixed elements
-           that float above the bar (compose FAB, toast) offset their
-           bottom by this value + the inset. */
-        --tabbar-height: 59px;
+        /* Bottom tab bar content height incl. its top border (excludes
+           the safe-area inset, which the bar adds via its own
+           padding-bottom): inner padding 6+6 + nav button ~50.6
+           (icon 23 + gap 2 + 11px label at line-height 1.6 + padding
+           4+4) + border 1 = ~63.6. Elements that float above the bar
+           (compose FAB, toast) offset their bottom by this value +
+           the inset + 16px. */
+        --tabbar-height: 64px;
         --bg: #ffffff;
         --surface: #ffffff;
         --surface-2: #f2f2f7;
@@ -99,15 +173,21 @@
         /* App shell: the page itself never scrolls. The header stays pinned
            at the top and only .wrap (below) scrolls, so in the iOS
            home-screen (standalone) app the tab bar can never be scrolled
-           or bounced out of view. The shell is fixed to the viewport edges
-           rather than sized with 100vh/100dvh: in iOS standalone those
-           units come up short by the bottom safe-area inset, which left
-           the tab bar floating one step above the physical bottom edge
-           (and the bar's own safe-area padding then doubled the gap).
-           Fixed inset:0 spans the full layout viewport (viewport-fit=cover),
-           so the last flex child (.bottomnav) sits flush at the bottom. */
+           or bounced out of view. Exactly one element owns the height:
+           this shell. Its height is --app-height, set by the head script
+           to window.innerHeight — plus, in iOS standalone only, the
+           compensation for WebKit reporting a layout viewport short by
+           env(safe-area-inset-top) (measured on device: shell ended at
+           812pt of an 874pt screen, tab bar floating 62pt up; fixed
+           inset:0 and 100vh/100dvh all inherit that short viewport, so
+           none of them can fix it). The scroller (.wrap) flexes between
+           the header and the in-flow tab bar, which is the last flex
+           child with no margin, so the bar sits flush at the physical
+           bottom and its own padding-bottom fills the home-indicator
+           area. Without JS the shell falls back to height:100%. */
         position: fixed;
-        top: 0; right: 0; bottom: 0; left: 0;
+        top: 0; right: 0; left: 0;
+        height: var(--app-height, 100%);
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -273,9 +353,13 @@
       @keyframes composeSlide { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
       @media (prefers-reduced-motion: reduce) { #composeCard { animation: none; } }
       /* floating compose button (feed screens only) — floats above the
-         bottom tab bar: tab-bar height + safe-area inset + margin */
+         bottom tab bar: tab-bar height + safe-area inset + 16px.
+         Absolutely positioned against the app shell (body), NOT fixed
+         against the viewport: in iOS standalone the viewport bottom is
+         short by the top safe-area inset (see --app-height), so a fixed
+         FAB would float that much too high above the bar. */
       .fab-compose {
-        position: fixed; right: 18px; bottom: calc(var(--tabbar-height) + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) + 16px); z-index: 45;
+        position: absolute; right: 18px; bottom: calc(var(--tabbar-height) + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) + 16px); z-index: 45;
         width: 58px; height: 58px; min-height: 58px; border-radius: 50%;
         border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
         display: flex; align-items: center; justify-content: center; cursor: pointer;
@@ -521,7 +605,8 @@
       .channel-search-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; min-width: 0; text-align: left; width: 100%; background: var(--surface); cursor: pointer; }
       .channel-search-item:hover { border-color: var(--accent); }
       #toast {
-        position: fixed; left: 50%; bottom: calc(var(--tabbar-height) + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) + 16px); transform: translateX(-50%) translateY(20px);
+        /* absolute against the app shell, like .fab-compose (see there) */
+        position: absolute; left: 50%; bottom: calc(var(--tabbar-height) + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) + 16px); transform: translateX(-50%) translateY(20px);
         background: var(--ink); color: var(--bg); padding: 10px 18px; border-radius: 999px;
         font-size: 13.5px; font-weight: 500; opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s;
         max-width: calc(100vw - 32px); text-align: center; z-index: 50; box-shadow: 0 4px 18px rgba(0,0,0,.25);
