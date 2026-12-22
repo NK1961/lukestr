@@ -756,20 +756,34 @@
       .note-img { border-radius: 12px; border: 1px solid var(--line); }
       .ref-chip { border-radius: 6px; }
 
-      /* action row: borderless gray icons, evenly spread */
+      /* action row: borderless gray icons in four fixed slots
+         (reply / repost / like / zap). Every icon starts at the same
+         x position in every note: counts flow rightward inside their
+         own slot, and a missing control — no repost on channel
+         messages, or no zap button for an author without a Lightning
+         address (the .zap-total indicator is hidden while the total
+         is zero) — leaves its slot empty instead of shifting the
+         remaining icons. */
       .note-actions {
-        justify-content: space-between; gap: 2px; margin-top: 4px; flex-wrap: nowrap;
+        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 2px; margin-top: 4px;
       }
+      .note-actions > [data-action="reply"] { grid-column: 1; }
+      .note-actions > [data-action="repost"] { grid-column: 2; }
+      .note-actions > [data-action="like"] { grid-column: 3; }
+      .note-actions > [data-action="zap"],
+      .note-actions > .zap-total { grid-column: 4; }
       .act-btn {
         border: 0; background: transparent; color: var(--muted);
-        border-radius: 999px; padding: 6px 8px; min-width: 44px; min-height: 40px;
+        border-radius: 999px; padding: 6px 8px; min-width: 0; min-height: 40px;
+        justify-content: flex-start;
       }
       .note-actions > :first-child { margin-left: -8px; }
       .act-btn:hover:not(:disabled) { border: 0; color: var(--accent); }
       .act-btn.done { color: var(--accent); border: 0; background: transparent; font-weight: 700; }
       .act-btn[data-action="repost"].done { color: var(--repost); }
-      .act-count { font-weight: 500; }
-      .zap-total { padding: 6px 8px; }
+      .act-count { font-weight: 500; white-space: nowrap; }
+      .zap-total { padding: 6px 8px; min-width: 0; justify-content: flex-start; }
       .zap-flash { border: 0 !important; }
 
       /* reply / repost context headers, aligned to the content column */
