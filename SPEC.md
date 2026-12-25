@@ -5,7 +5,7 @@ Nostr ウェブクライアント「Lukestr」の仕様まとめ（2026-12-04 �
 
 - 公開先: https://nk1961.github.io/lukestr/
 - リポジトリ: https://github.com/NK1961/lukestr
-- 本体: `index.html`（単一ファイル、ライブラリは CDN から読み込み）
+- 本体: `index.html`（単一ファイル、ライブラリはファイル内に組み込み済みで起動時の外部読み込みなし）
 
 ## 1. 概要・設計方針
 
@@ -15,7 +15,7 @@ Nostr ウェブクライアント「Lukestr」の仕様まとめ（2026-12-04 �
 
 ## 2. 構成
 
-- ライブラリ: nostr-tools 2.17.2（CDN ESM）、NWC 支払いに @getalby/sdk（手動 NIP-47 実装のフォールバック付き）
+- ライブラリ: nostr-tools 2.17.2 と QR コード生成を index.html 内に組み込み（2026-12-26、起動高速化）。NWC 支払いの @getalby/sdk 9.0.0 のみ Zap 時に遅延読み込み（手動 NIP-47 実装のフォールバック付き）
 - 既定の読み取りリレー: `wss://relay.damus.io`、`wss://nos.lol`、`wss://relay-jp.nostr.wirednet.jp`、`wss://yabu.me`（設定で変更可）
 - 検索リレー: `wss://relay.nostr.band`（NIP-50、kind 1 のキーワード検索専用）
 - 署名リクエスト中継: Clave の bunker フローは `wss://relay.powr.build` に固定されるため常に含める
