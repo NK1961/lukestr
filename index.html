@@ -227,6 +227,29 @@
         align-items: center;
       }
       .app-title { font-size: calc(17px * var(--text-scale)); font-weight: 700; letter-spacing: .01em; line-height: 1.3; text-align: center; min-width: 0; }
+      /* Thin indeterminate progress line pinned to the header's bottom
+         edge while the timeline's initial load (follow list, relay
+         subscription, gap fill, auto-backfill) is in flight. The cached
+         timeline is already visible underneath, so this replaces any
+         blocking 「読み込み中」 impression with a subtle 更新中 cue. */
+      .startup-progress {
+        position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+        overflow: hidden; opacity: 0; transition: opacity .25s ease;
+        pointer-events: none;
+      }
+      .startup-progress.on { opacity: 1; }
+      .startup-progress::before {
+        content: ''; position: absolute; top: 0; bottom: 0; left: -40%;
+        width: 40%; background: var(--accent);
+        animation: startup-progress-slide 1.1s ease-in-out infinite;
+      }
+      @keyframes startup-progress-slide {
+        0% { left: -40%; }
+        100% { left: 100%; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .startup-progress::before { animation: none; left: 0; width: 100%; }
+      }
       /* own avatar button: 42px tap target (same as the gear, so the
          header height is unchanged) around a 34px circular avatar */
       .my-avatar-btn {
@@ -987,6 +1010,7 @@
         <span class="app-title">Lukestr</span>
         <button type="button" class="gear-btn" id="navSettings" aria-selected="false" title="設定" aria-label="設定">⚙</button>
       </div>
+      <div class="startup-progress" id="startupProgress" aria-hidden="true"></div>
     </header>
 
     <div class="wrap" id="appScroll">
@@ -1743,6 +1767,8 @@
       var feedChannelExhausted = false;
       var feedBackfilling = false;   // 自動遡り実行中
       var feedManualLoading = false; // 「もっと読み込む」実行中
+      var feedStartedForPk = null;   // フォロー中フィードを開始済みの公開鍵（署名確認完了時の再開始防止）
+      var feedInitialLoading = false; // 初回読み込み（購読〜自動遡り）実行中: ヘッダ下の進捗バー表示
       var feedDisplayOldest = null;  // 表示用「最古」: フィードに受理されたイベントのラッパー created_at の最小値（ステータス表示専用。バックフィル判定カーソルとは分ける）
       /* --- タイムラインキャッシュ (IndexedDB) の状態 --- */
       var cacheDbPromise = null;     // Promise<IDBDatabase|null>
@@ -4375,33 +4401,59 @@
         if (followFetchPromise && followListFor === userPk) return followFetchPromise;
         followListFor = userPk;
         followListStatus = 'loading';
-        var query = pool ? pool.querySync(relayList, { kinds: [3], authors: [userPk] }).catch(function () { return []; }) : Promise.resolve([]);
-        var timeout = new Promise(function (res) { setTimeout(function () { res([]); }, 9000); });
-        followFetchPromise = Promise.race([query, timeout]).then(function (events) {
-          followFetchPromise = null;
-          var list = events || [];
-          if (!list.length) {
-            followList = [];
-            followListStatus = 'notfound';
-            return followList;
-          }
-          var newest = list[0];
-          list.forEach(function (e) { if (e.created_at > newest.created_at) newest = e; });
-          var out = [];
-          (newest.tags || []).forEach(function (t) {
-            if (t[0] === 'p' && t[1] && /^[0-9a-f]{64}$/i.test(t[1])) {
-              var pk = t[1].toLowerCase();
-              if (out.indexOf(pk) === -1) out.push(pk);
+        // querySync は全リレーの EOSE（＝最も遅いリレー）を待つため、
+        // 1台でも遅いとフォローリスト確定＝購読開始がその分遅れる。
+        // 最初の kind 3 が届いたら短い猶予（より新しい版が他リレーから
+        // 届く分）だけ待って確定する。全リレー EOSE が先ならそちらで
+        // 確定し、無応答の上限は従来どおり9秒。
+        followFetchPromise = new Promise(function (resolve) {
+          var events = [];
+          var done = false;
+          var sub = null;
+          var graceTimer = null;
+          var hardTimer = setTimeout(finish, 9000);
+          function finish() {
+            if (done) return;
+            done = true;
+            clearTimeout(hardTimer);
+            if (graceTimer) clearTimeout(graceTimer);
+            if (sub) { try { sub.close(); } catch (e) {} sub = null; }
+            followFetchPromise = null;
+            if (!events.length) {
+              followList = [];
+              followListStatus = 'notfound';
+              resolve(followList);
+              return;
             }
-          });
-          followList = out;
-          followListStatus = 'found';
-          return followList;
-        }).catch(function () {
-          followFetchPromise = null;
-          followList = [];
-          followListStatus = 'error';
-          return followList;
+            var newest = events[0];
+            events.forEach(function (e) { if (e.created_at > newest.created_at) newest = e; });
+            var out = [];
+            (newest.tags || []).forEach(function (t) {
+              if (t[0] === 'p' && t[1] && /^[0-9a-f]{64}$/i.test(t[1])) {
+                var pk = t[1].toLowerCase();
+                if (out.indexOf(pk) === -1) out.push(pk);
+              }
+            });
+            followList = out;
+            followListStatus = 'found';
+            resolve(followList);
+          }
+          if (!pool) { finish(); return; }
+          try {
+            sub = pool.subscribeMany(relayList, { kinds: [3], authors: [userPk] }, {
+              onevent: function (ev) {
+                events.push(ev);
+                if (!graceTimer) graceTimer = setTimeout(finish, 1000);
+              },
+              oneose: function () { finish(); }
+            });
+          } catch (e) {
+            followFetchPromise = null;
+            followList = [];
+            followListStatus = 'error';
+            clearTimeout(hardTimer);
+            resolve(followList);
+          }
         });
         return followFetchPromise;
       }
@@ -4649,8 +4701,11 @@
       try { window.addEventListener('pagehide', function () { flushCacheWrites(); }); } catch (e) { /* ignore */ }
       /* ---------- キャッシュからの先行描画 ---------- */
       // プロフィールを先に読み込んでからイベントを流し込むので、名前と
-      // アバターが最初から表示される。メイン側は現在のフォロー一覧に
-      // 含まれる著者だけに絞る（フォロー解除した人の投稿を出さない）。
+      // アバターが最初から表示される。フォロー一覧が既知ならメイン側は
+      // その著者だけに絞る（フォロー解除した人の投稿を出さない）。
+      // 起動直後で一覧がまだ届いていない場合は、フィンガープリント
+      // 一致済みのキャッシュをそのまま描画し、一覧の到着後に
+      // pruneFeedToAuthors で絞り込む（描画をリレー待ちにしない）。
       function renderCachedFeed(data) {
         (data.profiles || []).forEach(function (rec) {
           if (rec && rec.pk && rec.meta) {
@@ -4663,7 +4718,8 @@
         // via updateAuthorUI if a newer kind 0 arrives).
         updateMyAvatar();
         var authorSet = null;
-        if (feedMode === 'home') {
+        if (feedMode === 'home' && followListStatus === 'found' &&
+            signerInfo && followListFor === signerInfo.userPubkey) {
           authorSet = {};
           homeAuthors().forEach(function (pk) { authorSet[String(pk).toLowerCase()] = true; });
         }
@@ -4692,7 +4748,7 @@
           var pkList = Object.keys(usedPks).slice(0, 300);
           pkList.forEach(function (pk) { if (profiles[pk]) queueCacheProfile(pk, profiles[pk]); });
           refreshCachedProfiles(pkList);
-          if (feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中（キャッシュ）・新着を確認中…');
+          if (feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中（キャッシュ）・更新中…');
         }
       }
       // キャッシュしたプロフィールは古い可能性があるため、表示中の著者分を
@@ -4721,35 +4777,63 @@
           pks.forEach(function (a) { updateAuthorUI(a); });
         }).catch(function () { /* ignore */ });
       }
-      // フォロー中フィードの開始: キャッシュを先に描画してから購読を始める。
-      // キャッシュが無い/使えない場合は従来どおり購読だけを行う。
-      function beginFeedSubscription() {
-        if (feedMode !== 'home') { subscribeFeed(null); return; }
-        var gen = feedGen;
-        var proceeded = false;
-        function proceed() {
-          if (proceeded || gen !== feedGen) return;
-          proceeded = true;
-          subscribeFeed(null);
+      // 初回読み込み中だけヘッダ下に細い進捗バーを出す。キャッシュ描画
+      // 済みの画面の上に重なる控えめな「更新中」表示で、確定
+      // （finalizeFeedLoad / エラー表示）で消える。
+      function setFeedInitialLoading(on) {
+        feedInitialLoading = !!on;
+        var bar = $('startupProgress');
+        if (bar) bar.classList.toggle('on', feedInitialLoading);
+      }
+      // キャッシュの読み込みと先行描画。フォローリスト取得や署名確認と
+      // 並行に走らせ、解決を待たずに描画する（呼び出し側は購読開始の
+      // 前にこの Promise の決着だけを待つ。差分取得の基準になる
+      // cacheNewestMain 等を購読の EOSE より前に確定させるため）。
+      // IndexedDB が応答しない環境でも止まらないよう3秒で打ち切る。
+      function loadAndRenderCache(gen) {
+        return new Promise(function (resolve) {
+          var done = false;
+          function finish() { if (!done) { done = true; resolve(); } }
+          var guard = setTimeout(finish, 3000);
+          cacheEnsureFingerprint().then(function (ok) {
+            if (!ok || gen !== feedGen) { clearTimeout(guard); finish(); return null; }
+            return cacheLoadFeedData().then(function (data) {
+              clearTimeout(guard);
+              if (gen === feedGen && data && data.events && data.events.length) renderCachedFeed(data);
+              finish();
+            });
+          }).catch(function () { clearTimeout(guard); finish(); });
+        });
+      }
+      // フォロー一覧の到着後、先行描画したキャッシュ分からフォロー外の
+      // 著者（フォロー解除済み等）のカードを取り除く。チャンネル投稿
+      // (kind 42) は著者で絞らない。全体の再描画はせず対象カードだけ
+      // 外すので、スクロール位置はリセットされない。
+      function pruneFeedToAuthors() {
+        if (feedMode !== 'home' || followListStatus !== 'found') return;
+        var allowed = {};
+        homeAuthors().forEach(function (pk) { allowed[String(pk).toLowerCase()] = true; });
+        var feed = $('feed');
+        Array.prototype.slice.call(feed.children).forEach(function (card) {
+          var ev = eventCache[card.dataset.id];
+          if (!ev || ev.kind === 42) return;
+          if (!allowed[String(ev.pubkey || '').toLowerCase()]) {
+            feed.removeChild(card);
+            feedIds.delete(ev.id);
+            feedCount--;
+            feedReceived--;
+          }
+        });
+        feedHidden = feedHidden.filter(function (ev) {
+          if (ev.kind === 42 || allowed[String(ev.pubkey || '').toLowerCase()]) return true;
+          feedIds.delete(ev.id);
+          feedReceived--;
+          return false;
+        });
+        if (feedFromCache) {
+          if (feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中（キャッシュ）・更新中…');
+          else setMsg($('feedStatus'), '読み込み中…');
         }
-        // IndexedDB が応答しない環境でもフィード開始が止まらないよう、
-        // 3秒経ったらキャッシュなしで購読へ進む。
-        var guard = setTimeout(proceed, 3000);
-        cacheEnsureFingerprint().then(function (ok) {
-          if (gen !== feedGen) { clearTimeout(guard); return; }
-          if (!ok) { clearTimeout(guard); proceed(); return; }
-          return cacheLoadFeedData().then(function (data) {
-            clearTimeout(guard);
-            if (gen !== feedGen) return;
-            if (data && data.events && data.events.length) renderCachedFeed(data);
-            if (!pool) {
-              proceeded = true;
-              if (feedFromCache && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中（キャッシュ）');
-              return;
-            }
-            proceed();
-          });
-        }).catch(function () { clearTimeout(guard); proceed(); });
       }
       /* ---------- 差分取得（キャッシュ最新より新しい分の穴埋め） ----------
          購読の初回バッチ（最新100件）の最古がキャッシュ最新より新しい場合、
@@ -4816,7 +4900,7 @@
         if ((gapMainDone && gapChannelDone) || !pool) { done(); return; }
         feedBackfilling = true;
         $('btnMore').disabled = true;
-        setMsg($('feedStatus'), '新着の投稿を取得中…');
+        setMsg($('feedStatus'), feedCount > 0 ? feedCount + ' 件を表示中・新着を確認中…' : '新着の投稿を取得中…');
         var batches = 0;
         function step() {
           if (gen !== feedGen) return;
@@ -4864,10 +4948,17 @@
       function updateFeedProgressStatus() {
         var oldest = feedDisplayOldest;
         var ago = oldest ? agoText(oldest) : '';
-        setMsg($('feedStatus'), feedReceived + ' 件取得' + (ago ? '・' + ago + 'まで' : '') + '読み込み中…');
+        // 既に表示できている分があるときは「読み込み中」ではなく
+        // 表示中＋古い投稿の取得中として出す（画面は使える状態）。
+        if (feedCount > 0) {
+          setMsg($('feedStatus'), feedCount + ' 件を表示中・古い投稿を取得中…（' + feedReceived + ' 件取得' + (ago ? '・' + ago + 'まで' : '') + '）');
+        } else {
+          setMsg($('feedStatus'), feedReceived + ' 件取得' + (ago ? '・' + ago + 'まで' : '') + '読み込み中…');
+        }
       }
       // 読み込み完了時のステータスと「もっと読み込む」の有効/無効を確定する
       function finalizeFeedLoad() {
+        setFeedInitialLoading(false);
         if (feedCount === 0 && feedMode === 'home' && !feedShowReplies && feedReceived > 0) {
           // 取得できた投稿がすべて返信だった場合は「空」ではない。
           var feedR = $('feed');
@@ -5004,7 +5095,7 @@
         step();
       }
       function subscribeFeed(untilTs) {
-        if (!pool) return;
+        if (!pool) { setFeedInitialLoading(false); return; }
         if (feedSub) { try { feedSub.close(); } catch (e) {} feedSub = null; }
         if (feedChannelSub) { try { feedChannelSub.close(); } catch (e) {} feedChannelSub = null; }
         if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
@@ -5058,7 +5149,7 @@
             noteSubEvent(ev);
             addEventToFeed(ev);
             if (feedBackfilling) updateFeedProgressStatus();
-            else if (!feedManualLoading && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中');
+            else if (!feedManualLoading && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中' + (feedInitialLoading ? '・更新中…' : ''));
           },
           oneose: function () { maybeFinish(); },
           onclose: function () { if (!finished) updateRelayStatus(); }
@@ -5069,7 +5160,7 @@
               noteSubEvent(ev);
               addEventToFeed(ev);
               if (feedBackfilling) updateFeedProgressStatus();
-              else if (!feedManualLoading && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中');
+              else if (!feedManualLoading && feedCount > 0) setMsg($('feedStatus'), feedCount + ' 件を表示中' + (feedInitialLoading ? '・更新中…' : ''));
             },
             oneose: function () { maybeFinish(); },
             onclose: function () { if (!finished) updateRelayStatus(); }
@@ -5114,12 +5205,14 @@
         gapChannelDone = true;
         feedHidden = [];
         feedReceived = 0;
+        feedStartedForPk = null;
         $('feed').textContent = '';
         $('btnMore').disabled = true;
         updateFeedTabs();
         if (feedMode === 'home') {
           var selfPk = signerInfo && signerInfo.userPubkey ? signerInfo.userPubkey : null;
           if (!signer || !selfPk) {
+            setFeedInitialLoading(false);
             $('homeNotice').hidden = false;
             updateFeedTabs();
             setMsg($('feedStatus'), 'フォロー中を表示するには、右上の歯車（設定）から Clave と接続してください。未接続の間は「検索」タブでユニバースを見られます。');
@@ -5127,40 +5220,62 @@
             return;
           }
           $('homeNotice').hidden = true;
-          setMsg($('feedStatus'), 'フォローリストを読み込んでいます…');
+          // 保存済みの公開鍵で即座に開始する。署名確認（Clave の応答
+          // 待ち）は裏で並行に走り、フィード開始の前提にしない。
+          // キャッシュ描画とフォローリスト取得も並行で、キャッシュが
+          // あればリレーの応答を待たずにタイムラインが見える。
+          feedStartedForPk = selfPk;
+          setFeedInitialLoading(true);
+          setMsg($('feedStatus'), '読み込み中…');
           var requestedPk = selfPk;
+          var gen = feedGen;
+          var cachePromise = loadAndRenderCache(gen);
           fetchFollowList(requestedPk).then(function () {
-            if (feedMode !== 'home') return;
+            if (gen !== feedGen || feedMode !== 'home') return;
             if (!signerInfo || signerInfo.userPubkey !== requestedPk) return;
-            if (followListStatus === 'notfound') {
-              if (channels.length) {
-                // Still show channel messages even without a follow list
-                setMsg($('feedStatus'), 'フォローリストは見つかりませんでしたが、チャンネルの投稿を表示します。');
-                beginFeedSubscription();
+            return cachePromise.then(function () {
+              if (gen !== feedGen || feedMode !== 'home') return;
+              if (!signerInfo || signerInfo.userPubkey !== requestedPk) return;
+              if (followListStatus === 'found') pruneFeedToAuthors();
+              var showingCache = feedFromCache && feedCount > 0;
+              if (followListStatus === 'notfound' && !channels.length && !showingCache) {
+                setFeedInitialLoading(false);
+                setMsg($('feedStatus'), 'フォローリストが見つかりませんでした。設定したリレーにあなたのフォローリスト（kind 3）が保存されていない可能性があります。「設定」画面でリレー設定を確認するか、「ユニバース」タブで全体の投稿をご覧ください。');
+                var feed = $('feed');
+                feed.textContent = '';
+                var p = document.createElement('p');
+                p.className = 'empty-note';
+                p.textContent = 'フォローリストが見つかりません';
+                feed.appendChild(p);
+                $('btnMore').disabled = true;
                 return;
               }
-              setMsg($('feedStatus'), 'フォローリストが見つかりませんでした。設定したリレーにあなたのフォローリスト（kind 3）が保存されていない可能性があります。「設定」画面でリレー設定を確認するか、「ユニバース」タブで全体の投稿をご覧ください。');
-              var feed = $('feed');
-              feed.textContent = '';
-              var p = document.createElement('p');
-              p.className = 'empty-note';
-              p.textContent = 'フォローリストが見つかりません';
-              feed.appendChild(p);
-              $('btnMore').disabled = true;
-              return;
-            }
-            if (followListStatus === 'error') {
-              if (channels.length) { setMsg($('feedStatus'), '読み込み中…'); beginFeedSubscription(); return; }
-              setMsg($('feedStatus'), 'フォローリストの読み込みに失敗しました。リレーの接続を確認して、更新ボタンで再試行してください。');
-              $('btnMore').disabled = true;
-              return;
-            }
-            setMsg($('feedStatus'), '読み込み中…');
-            beginFeedSubscription();
+              if (followListStatus === 'error' && !channels.length && !showingCache) {
+                setFeedInitialLoading(false);
+                setMsg($('feedStatus'), 'フォローリストの読み込みに失敗しました。リレーの接続を確認して、更新ボタンで再試行してください。');
+                $('btnMore').disabled = true;
+                return;
+              }
+              // フォローリストが取れなくても、キャッシュ表示とチャンネル
+              // 投稿・自分の投稿の購読は続ける（表示を消さない）。
+              if (followListStatus === 'notfound') {
+                setMsg($('feedStatus'), showingCache
+                  ? 'フォローリストは見つかりませんでした。キャッシュの投稿を表示しています。'
+                  : 'フォローリストは見つかりませんでしたが、チャンネルの投稿を表示します。');
+              } else if (followListStatus === 'error') {
+                setMsg($('feedStatus'), showingCache
+                  ? 'フォローリストの読み込みに失敗しました。キャッシュの投稿を表示しています。'
+                  : '読み込み中…');
+              } else if (!showingCache) {
+                setMsg($('feedStatus'), '読み込み中…');
+              }
+              subscribeFeed(null);
+            });
           });
           return;
         }
         if (feedMode === 'global') $('homeNotice').hidden = true;
+        setFeedInitialLoading(true);
         setMsg($('feedStatus'), '読み込み中…');
         subscribeFeed(null);
       }
@@ -6621,13 +6736,16 @@
         badge.hidden = n === 0;
         badge.textContent = n > 99 ? '99+' : String(n);
       }
+      var notifBadgeInFlight = false;
       function refreshNotifBadge() {
-        if (!signer || !myPk()) return;
+        if (!signer || !myPk() || notifBadgeInFlight) return;
+        notifBadgeInFlight = true;
         fetchNotifications().then(function (items) {
           notifItems = items;
           notifLoadedFor = myPk();
           updateNotifBadge();
-        }).catch(function () { /* badge is best-effort */ });
+        }).catch(function () { /* badge is best-effort */ })
+          .then(function () { notifBadgeInFlight = false; });
       }
       function fetchNotifications() {
         var me = myPk();
@@ -6954,10 +7072,19 @@
         if (followListFor && followListFor !== signerInfo.userPubkey) {
           followList = null; followListStatus = ''; followFetchPromise = null;
         }
+        // 起動時に保存済み公開鍵で既に開始済みなら、署名確認の完了で
+        // フィードを再開始しない（表示中のタイムラインを消して
+        // 読み直すのが一番の待ち感になる）。公開鍵が変わった場合や
+        // 未開始の場合だけ開始する。
+        var alreadyStarted = feedMode === 'home' && feedStartedForPk === signerInfo.userPubkey;
         feedMode = 'home';
         $('homeNotice').hidden = true;
-        showView('timeline');
-        startFeed();
+        // 開始済みの場合は画面遷移もしない（キャッシュを読み始めた
+        // ユーザーのスクロール位置や、開いた別画面を奪わない）。
+        if (!alreadyStarted) {
+          showView('timeline');
+          startFeed();
+        }
         refreshNotifBadge();
       }
       function verifySigner(msgElm) {
@@ -6980,7 +7107,9 @@
           setMsg(msgElm, 'Claveの応答を確認できませんでした：' + errText(e) + '（Claveを開いた状態で、もう一度お試しください）', 'err');
           // 起動直後の確認失敗でもタイムラインが「読み込み中…」のままに
           // ならないよう、保存済みの公開鍵で読み取りだけでも開始する。
-          if (currentView === 'timeline' && signerInfo && signerInfo.userPubkey) startFeed();
+          // 既に開始済みなら表示中のフィードには触らない。
+          if (currentView === 'timeline' && signerInfo && signerInfo.userPubkey &&
+              feedStartedForPk !== signerInfo.userPubkey) startFeed();
           return false;
         });
       }
@@ -7320,14 +7449,21 @@
         setMsg($('feedStatus'), '読み込み中…');
         loadLibs().then(function () {
           pool = new NT.SimplePool();
-          loadUniverseFeed();
           updateRelayStatus();
           setInterval(updateRelayStatus, 4000);
+          // 復元は同期的に終わり、署名確認（Clave の応答待ち）は
+          // restoreSigner の中で裏で走る。フィードは保存済みの公開鍵で
+          // 即座に開始し、キャッシュ描画・フォローリスト取得・購読を
+          // 署名確認と並行に進める（確認完了時は再開始しない）。
+          // 署名機の保存が無い場合は接続を促す案内を表示する。
           restoreSigner();
-          // 起動画面はフォロー中（タイムライン）。署名機の保存が無い場合は
-          // ここで startFeed を呼び、接続を促す案内を表示する（接続が復元
-          // できた場合は verifySigner 成功時に switchToHomeFeed が呼ぶ）。
-          if (!signer) startFeed();
+          startFeed();
+          refreshNotifBadge();
+          // ユニバースの先読みはフォロー中の初回読み込みと競合させず、
+          // アイドル時まで遅らせる（検索タブを開けばその場で読む）。
+          var preloadUniverse = function () { loadUniverseFeed(); };
+          if (window.requestIdleCallback) window.requestIdleCallback(preloadUniverse, { timeout: 4000 });
+          else setTimeout(preloadUniverse, 2500);
         }).catch(function (e) {
           setMsgHtml($('feedStatus'), function (el) {
             el.appendChild(document.createTextNode('ライブラリの初期化に失敗しました。（' + errText(e) + '） '));
