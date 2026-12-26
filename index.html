@@ -47,7 +47,21 @@
          reports the full height already, or the window is split/resized
          so the sum does not reach the screen height, the shell simply
          uses innerHeight. Everywhere else (browser tab, Muse Space
-         preview) --app-height is exactly innerHeight, i.e. flush. */
+         preview) --app-height is exactly innerHeight, i.e. flush.
+         Intermittent recurrence (2026-12-26): on some launches/resumes
+         innerHeight or the safe-area inset is still transient when this
+         runs, the signature check misses, and no later event fires to
+         retry; or a later resize/visualViewport event (keyboard, app
+         switch back from the signer, rotation back) re-runs the check
+         while values are transient and overwrites the corrected height
+         with the short one. So the check is re-run in bursts after
+         launch and after every resume (rAF + 100/500/1000ms timers,
+         pageshow/focus/visibilitychange), and once the signature has
+         been seen the corrected height is latched: a later report of
+         exactly the short viewport (physical - top inset, same width
+         and orientation) never shrinks the shell back. A genuinely
+         smaller height (keyboard, split window) is still respected,
+         and rotation or a width change re-derives everything. */
       (function () {
         function safeAreaTop() {
           try {
@@ -68,36 +82,113 @@
           return /iPad|iPhone|iPod/.test(ua) ||
             (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
         }
+        /* Latched correction: {height, width, portrait, sat} from the
+           last time the bug signature matched. See the header comment. */
+        var corrected = null;
+        function isPortrait(w, h) {
+          try {
+            var type = window.screen.orientation && window.screen.orientation.type;
+            if (type) return type.indexOf('portrait') === 0;
+          } catch (e) { /* fall through to the viewport shape */ }
+          return w <= h;
+        }
         function updateAppHeight() {
-          var h = window.innerHeight;
-          if (isIOSStandalone()) {
-            var sat = safeAreaTop();
-            if (sat > 0) {
-              var sw = window.screen.width, sh = window.screen.height;
-              /* Physical screen height in the current orientation,
-                 whichever way screen.width/height are reported. */
-              var physical = (window.innerWidth <= window.innerHeight)
-                ? Math.max(sw, sh) : Math.min(sw, sh);
-              if (Math.abs(h + sat - physical) <= 2) h = physical;
-            }
+          var w = window.innerWidth, h = window.innerHeight;
+          /* Transient 0 during launch/rotation: keep the last height;
+             the retry bursts below re-check once values settle. */
+          if (!(w > 0) || !(h > 0)) return;
+          if (!isIOSStandalone()) {
+            corrected = null;
+            document.documentElement.style.setProperty('--app-height', h + 'px');
+            return;
+          }
+          var sat = safeAreaTop();
+          var sw = window.screen.width, sh = window.screen.height;
+          var portrait = isPortrait(w, h);
+          /* Physical screen height in the current orientation,
+             whichever way screen.width/height are reported. */
+          var physical = portrait ? Math.max(sw, sh) : Math.min(sw, sh);
+          /* Tolerance covers a fractional safe-area inset and
+             devicePixelRatio rounding of the reported values. */
+          var tol = Math.max(2, Math.ceil(2 / (window.devicePixelRatio || 1)));
+          if (physical > 0 && sat > 0 && Math.abs(h + sat - physical) <= tol) {
+            h = physical;
+            corrected = { height: physical, width: w, portrait: portrait, sat: sat };
+          } else if (corrected && corrected.portrait === portrait &&
+                     Math.abs(w - corrected.width) <= tol &&
+                     Math.abs(physical - corrected.height) <= tol) {
+            /* Monotonic latch: if a later check runs while the inset
+               probe reads 0 (or values are mid-transition) and reports
+               exactly the short viewport again, keep the corrected
+               height instead of floating the tab bar back up. A much
+               smaller h is genuine (keyboard-shrunk layout, split
+               window height) and is respected as-is; the latch is kept
+               so returning to the short report restores full height. */
+            var shortBy = sat > 0 ? sat : corrected.sat;
+            if (Math.abs(h - (corrected.height - shortBy)) <= tol) h = corrected.height;
+            else if (h > corrected.height && h - corrected.height <= tol) h = corrected.height;
+          }
+          /* A transient over-report past the physical bottom (by about
+             the inset) would push the tab bar off-screen; clamp it.
+             Larger excesses are left alone (unknown display geometry)
+             and the retry bursts re-check. */
+          if (physical > 0 && h > physical) {
+            var overBy = Math.max(sat, corrected ? corrected.sat : 0);
+            if (overBy > 0 && h - physical <= overBy + tol) h = physical;
           }
           document.documentElement.style.setProperty('--app-height', h + 'px');
         }
-        var queued = false;
+        var queued = false, fallbackTimer = null, retryTimers = [], settleTimer = null;
         function queueUpdate() {
           if (queued) return;
           queued = true;
-          window.requestAnimationFrame(function () { queued = false; updateAppHeight(); });
+          var done = false;
+          function run() {
+            if (done) return;
+            done = true;
+            queued = false;
+            if (fallbackTimer !== null) { window.clearTimeout(fallbackTimer); fallbackTimer = null; }
+            updateAppHeight();
+          }
+          /* rAF is paused while backgrounded and can be dropped across
+             an app switch; without the fallback, `queued` would wedge
+             true and every later re-check would silently no-op. */
+          try { window.requestAnimationFrame(run); } catch (e) { /* fallback below */ }
+          fallbackTimer = window.setTimeout(run, 120);
+        }
+        /* Re-check in a burst: immediately, then as launch/resume
+           transients settle. Each burst resets the timers, so the
+           delays run from the latest trigger. */
+        function burst() {
+          queueUpdate();
+          for (var i = 0; i < retryTimers.length; i++) window.clearTimeout(retryTimers[i]);
+          retryTimers = [];
+          var delays = [100, 500, 1000];
+          for (var j = 0; j < delays.length; j++) {
+            retryTimers.push(window.setTimeout(updateAppHeight, delays[j]));
+          }
+        }
+        /* Resize/visualViewport: check now, and once more after the
+           stream of events stops (keyboard animation, rotation). */
+        function settleUpdate() {
+          queueUpdate();
+          if (settleTimer !== null) window.clearTimeout(settleTimer);
+          settleTimer = window.setTimeout(updateAppHeight, 300);
         }
         updateAppHeight();
-        /* Re-check once parsing/loading settles and on standalone resume,
-           in case the safe-area inset was not resolvable in <head>. */
-        document.addEventListener('DOMContentLoaded', queueUpdate);
-        window.addEventListener('load', queueUpdate);
-        window.addEventListener('pageshow', queueUpdate);
-        window.addEventListener('resize', queueUpdate);
-        window.addEventListener('orientationchange', queueUpdate);
-        if (window.visualViewport) window.visualViewport.addEventListener('resize', queueUpdate);
+        burst();
+        document.addEventListener('DOMContentLoaded', burst);
+        window.addEventListener('load', burst);
+        /* Resume paths: bfcache restore, returning from the signer
+           app or another app, tab/app switch back. */
+        window.addEventListener('pageshow', burst);
+        window.addEventListener('focus', burst);
+        document.addEventListener('visibilitychange', function () {
+          if (!document.hidden) burst();
+        });
+        window.addEventListener('resize', settleUpdate);
+        window.addEventListener('orientationchange', burst);
+        if (window.visualViewport) window.visualViewport.addEventListener('resize', settleUpdate);
       })();
     </script>
     <style>
